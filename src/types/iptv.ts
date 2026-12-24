@@ -89,6 +89,7 @@ export interface PlayerSettings {
   muted: boolean;
   autoHideControls: boolean;
   showLiveMetrics: boolean;
+  hideAdultContent: boolean;
 }
 
 export interface PlaybackStats {

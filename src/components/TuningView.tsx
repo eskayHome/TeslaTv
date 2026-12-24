@@ -209,6 +209,12 @@ export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
             checked={settings.autoHideControls}
             onChange={(v) => onUpdateSettings({ autoHideControls: v })}
           />
+          <ToggleRow
+            title="Hide Adult Content (Live TV)"
+            description="Filters out 18+, XXX, and adult-labeled channels and categories from Live TV, Favorites, and Recents."
+            checked={settings.hideAdultContent}
+            onChange={(v) => onUpdateSettings({ hideAdultContent: v })}
+          />
         </section>
 
         {/* Optional CORS Proxy */}

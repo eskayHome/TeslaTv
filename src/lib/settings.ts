@@ -20,6 +20,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   muted: false,
   autoHideControls: false,
   showLiveMetrics: true,
+  hideAdultContent: true,
 };
 
 export interface ProfileSpec {
@@ -252,4 +253,19 @@ export function applyCorsProxy(url: string, proxyPrefix: string): string {
 export function isMixedContentUrl(url: string): boolean {
   if (typeof window === 'undefined') return false;
   return window.location.protocol === 'https:' && /^http:\/\//i.test(url.trim());
+}
+
+const ADULT_WORD_RE =
+  /\b(adult|adults|porn|porno|erotic|erotica|nsfw|sex|sexy|hentai|playboy|brazzers|hustler|penthouse|dorcel|redlight|vivid|bangbros|naughty|fetish|x-rated|xrated|onlyfans|camgirls?|private\s*tv|blue\s*hustler)\b/i;
+
+const ADULT_MARKER_RE =
+  /(?:^|[\s|:\-\[\(\/])(?:18\s*\+|21\s*\+|xxx|for\s+adults)(?:$|[\s|:\-\]\)\/])/i;
+
+export function isAdultEntry(name: string, group: string): boolean {
+  return (
+    ADULT_WORD_RE.test(group) ||
+    ADULT_MARKER_RE.test(group) ||
+    ADULT_WORD_RE.test(name) ||
+    ADULT_MARKER_RE.test(name)
+  );
 }

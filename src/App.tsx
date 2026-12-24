@@ -27,6 +27,7 @@ import {
   loadLastChannelId,
   saveLastChannelId,
   applyCorsProxy,
+  isAdultEntry,
 } from './lib/settings';
 import { buildPublicTestStreams, parseM3uPlaylist } from './lib/m3uParser';
 import { fetchXtreamPlaylist } from './lib/xtreamClient';
@@ -335,24 +336,52 @@ export default function App() {
     setView('live');
   }, []);
 
+  const visibleLiveChannels = useMemo(() => {
+    if (!settings.hideAdultContent) return channels;
+    return channels.filter((c) => !isAdultEntry(c.name, c.group));
+  }, [channels, settings.hideAdultContent]);
+
+  // If hiding adult content is turned on while an adult live channel is active, stop it immediately
+  useEffect(() => {
+    if (
+      settings.hideAdultContent &&
+      activeItem &&
+      activeItem.kind !== 'movie' &&
+      activeItem.kind !== 'series' &&
+      isAdultEntry(activeItem.name, activeItem.group)
+    ) {
+      setActiveItem(null);
+      saveLastChannelId(null);
+    }
+  }, [settings.hideAdultContent, activeItem]);
+
   const categories = useMemo(() => {
     const set = new Set<string>();
-    for (let i = 0; i < channels.length; i++) set.add(channels[i].group);
+    for (let i = 0; i < visibleLiveChannels.length; i++) set.add(visibleLiveChannels[i].group);
     return ['All Groups', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
-  }, [channels]);
+  }, [visibleLiveChannels]);
+
+  // Reset selectedCategory if it was hidden by the adult filter
+  useEffect(() => {
+    if (selectedCategory !== 'All Groups' && !categories.includes(selectedCategory)) {
+      setSelectedCategory('All Groups');
+    }
+  }, [categories, selectedCategory]);
 
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    let list: Channel[] = channels;
+    let list: Channel[] = visibleLiveChannels;
 
     if (scope === 'favorites') {
-      list = channels.filter((c) => favoriteSet.has(c.id));
+      list = visibleLiveChannels.filter((c) => favoriteSet.has(c.id));
     } else if (scope === 'recent') {
       const byId = new Map<string, Channel>();
-      for (let i = 0; i < channels.length; i++) byId.set(channels[i].id, channels[i]);
+      for (let i = 0; i < visibleLiveChannels.length; i++) {
+        byId.set(visibleLiveChannels[i].id, visibleLiveChannels[i]);
+      }
       list = recents.map((id) => byId.get(id)).filter((c): c is Channel => Boolean(c));
     } else if (selectedCategory !== 'All Groups') {
-      list = channels.filter((c) => c.group === selectedCategory);
+      list = visibleLiveChannels.filter((c) => c.group === selectedCategory);
     }
 
     if (!q) return list;
@@ -362,7 +391,7 @@ export default function App() {
         c.group.toLowerCase().includes(q) ||
         String(c.num).includes(q)
     );
-  }, [channels, scope, selectedCategory, searchQuery, favoriteSet, recents]);
+  }, [visibleLiveChannels, scope, selectedCategory, searchQuery, favoriteSet, recents]);
 
   const stepItem = useCallback(
     (delta: 1 | -1) => {
@@ -371,7 +400,7 @@ export default function App() {
         ? activeVodQueue
         : filteredChannels.length > 0
           ? filteredChannels
-          : channels;
+          : visibleLiveChannels;
       if (pool.length === 0) return;
       const idx = pool.findIndex((c) => c.id === activeItem?.id);
       const nextIdx = idx === -1 ? 0 : (idx + delta + pool.length) % pool.length;
@@ -383,7 +412,7 @@ export default function App() {
         handleSelectLiveChannel(nextItem);
       }
     },
-    [activeItem, activeVodQueue, filteredChannels, channels, handleSelectLiveChannel]
+    [activeItem, activeVodQueue, filteredChannels, visibleLiveChannels, handleSelectLiveChannel]
   );
 
   // Global keyboard shortcuts (disabled while typing inside form inputs)
@@ -535,7 +564,7 @@ export default function App() {
               <ChannelSidebar
                 sources={sources}
                 activeSourceId={activeSourceId}
-                channels={channels}
+                channels={visibleLiveChannels}
                 filteredChannels={filteredChannels}
                 categories={categories}
                 selectedCategory={selectedCategory}
