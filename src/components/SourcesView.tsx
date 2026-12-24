@@ -9,10 +9,12 @@ import {
   PlayCircle,
   AlertCircle,
   FileText,
+  Pencil,
+  X,
 } from 'lucide-react';
 import { PlaylistSource, Channel, PlayerSettings, SeriesItem } from '../types/iptv';
 import { parseM3uPlaylist } from '../lib/m3uParser';
-import { fetchXtreamPlaylist } from '../lib/xtreamClient';
+import { fetchXtreamPlaylist, normalizeXtreamServer } from '../lib/xtreamClient';
 import { applyCorsProxy, sanitizeHttpUrl } from '../lib/settings';
 
 type ImportTab = 'file' | 'url' | 'xtream';
@@ -28,6 +30,7 @@ interface SourcesViewProps {
     series: SeriesItem[],
     selectAfter?: boolean
   ) => Promise<void>;
+  onUpdateSource: (source: PlaylistSource, reloadAfter?: boolean) => Promise<void>;
   onSelectSource: (sourceId: string) => void;
   onRefreshSource: (source: PlaylistSource) => Promise<void>;
   onDeleteSource: (sourceId: string) => Promise<void>;
@@ -43,6 +46,7 @@ export function SourcesView({
   activeSourceId,
   settings,
   onAddOrUpdateSource,
+  onUpdateSource,
   onSelectSource,
   onRefreshSource,
   onDeleteSource,
@@ -56,6 +60,18 @@ export function SourcesView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
+
+  // Inline edit state for saved playlists
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editUrl, setEditUrl] = useState('');
+  const [editServer, setEditServer] = useState('');
+  const [editUser, setEditUser] = useState('');
+  const [editPass, setEditPass] = useState('');
+  const [editFormat, setEditFormat] = useState<'m3u8' | 'ts'>('m3u8');
+  const [editUseProxy, setEditUseProxy] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   // M3U File / Paste state
   const [fileNameLabel, setFileNameLabel] = useState('');
@@ -269,6 +285,89 @@ export function SourcesView({
       setErrorMsg(err instanceof Error ? err.message : 'Failed to refresh playlist.');
     } finally {
       setRefreshingId(null);
+    }
+  };
+
+  const startEditing = (src: PlaylistSource) => {
+    setEditingId(src.id);
+    setEditError(null);
+    setEditName(src.name);
+    setEditUrl(src.url || '');
+    setEditServer(src.xtream?.serverUrl || '');
+    setEditUser(src.xtream?.username || '');
+    setEditPass(src.xtream?.password || '');
+    setEditFormat(src.xtream?.outputFormat || 'm3u8');
+    setEditUseProxy(Boolean(src.useCorsProxy));
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async (src: PlaylistSource, reloadAfter: boolean) => {
+    setEditError(null);
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setEditError('Enter a playlist name.');
+      return;
+    }
+
+    let updated: PlaylistSource = {
+      ...src,
+      name: trimmedName,
+      updatedAt: Date.now(),
+    };
+
+    if (src.type === 'm3u-url') {
+      const validUrl = sanitizeHttpUrl(editUrl);
+      if (!validUrl) {
+        setEditError('Enter a valid http:// or https:// playlist URL.');
+        return;
+      }
+      updated = { ...updated, url: validUrl, useCorsProxy: editUseProxy };
+    } else if (src.type === 'xtream' && src.xtream) {
+      let normalizedServer: string;
+      try {
+        normalizedServer = normalizeXtreamServer(editServer);
+      } catch (err) {
+        setEditError(err instanceof Error ? err.message : 'Invalid Xtream server URL.');
+        return;
+      }
+      const user = editUser.trim();
+      const pass = editPass.trim();
+      if (!user || !pass) {
+        setEditError('Enter both username and password.');
+        return;
+      }
+      updated = {
+        ...updated,
+        useCorsProxy: editUseProxy,
+        xtream: {
+          ...src.xtream,
+          serverUrl: normalizedServer,
+          username: user,
+          password: pass,
+          outputFormat: editFormat,
+        },
+      };
+    }
+
+    setEditSaving(true);
+    try {
+      await onUpdateSource(updated, reloadAfter);
+      setEditingId(null);
+      setEditError(null);
+    } catch (err) {
+      setEditError(
+        err instanceof TypeError
+          ? 'Connection blocked by CORS or mixed HTTP/HTTPS policy. Enable the proxy or check the URL.'
+          : err instanceof Error
+            ? err.message
+            : 'Failed to save changes.'
+      );
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -630,6 +729,7 @@ export function SourcesView({
                   {sources.map((src) => {
                     const isActive = src.id === activeSourceId;
                     const canRefresh = src.type === 'm3u-url' || src.type === 'xtream';
+                    const isEditing = editingId === src.id;
                     return (
                       <div
                         key={src.id}
@@ -637,81 +737,255 @@ export function SourcesView({
                           isActive ? 'bg-[#171a22]' : 'hover:bg-[#14171d]'
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm font-semibold text-white truncate">
-                              {src.name}
+                        {isEditing ? (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-white">Edit Playlist</span>
+                              <button
+                                type="button"
+                                onClick={cancelEditing}
+                                aria-label="Cancel editing"
+                                className="h-8 w-8 rounded-md text-[#9ca3af] hover:text-white hover:bg-[#232730] flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#9ca3af] font-mono tabular-nums">
-                              <span className="font-sans">{sourceTypeLabel(src)}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>{src.channelCount.toLocaleString()} live</span>
-                              {(src.movieCount || 0) > 0 && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{(src.movieCount || 0).toLocaleString()} movies</span>
-                                </>
-                              )}
-                              {(src.seriesCount || 0) > 0 && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{(src.seriesCount || 0).toLocaleString()} series</span>
-                                </>
-                              )}
-                            </div>
-                            {src.xtream?.account && (
-                              <div className="mt-1 text-xs text-[#7f8796] flex flex-wrap items-center gap-x-2">
-                                <span>Status: {src.xtream.account.status}</span>
-                                {src.xtream.account.expDate && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span>Exp {src.xtream.account.expDate}</span>
-                                  </>
-                                )}
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono tabular-nums">
-                                  {src.xtream.account.activeCons}/{src.xtream.account.maxConnections} conn
-                                </span>
+
+                            {editError && (
+                              <div className="p-2.5 rounded-lg bg-[#e31937]/10 border border-[#e31937]/35 text-xs text-[#fecdd3]">
+                                {editError}
                               </div>
                             )}
-                          </div>
-                        </div>
 
-                        <div className="mt-3 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onSelectSource(src.id)}
-                            className={`h-9 px-3.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
-                              isActive
-                                ? 'bg-[#e31937] text-white'
-                                : 'bg-[#1d212b] hover:bg-[#272c38] text-[#e5e7eb]'
-                            }`}
-                          >
-                            {isActive && <Check className="h-3.5 w-3.5" />}
-                            {isActive ? 'Open Live' : 'Use Playlist'}
-                          </button>
-                          {canRefresh && (
-                            <button
-                              type="button"
-                              onClick={() => void handleRefreshClick(src)}
-                              disabled={refreshingId === src.id}
-                              aria-label={`Refresh ${src.name}`}
-                              className="h-9 w-9 rounded-md bg-[#181b21] hover:bg-[#242934] border border-[#272c36] text-[#c7ccd4] flex items-center justify-center cursor-pointer disabled:opacity-50"
-                            >
-                              <RefreshCw
-                                className={`h-3.5 w-3.5 ${refreshingId === src.id ? 'animate-spin' : ''}`}
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#9ca3af] mb-1">
+                                Playlist name
+                              </label>
+                              <input
+                                type="text"
+                                value={editName}
+                                onChange={(e) => setEditName(e.target.value)}
+                                className="w-full h-10 px-3 rounded-lg bg-[#0b0d11] border border-[#252a34] text-sm text-white"
                               />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void onDeleteSource(src.id)}
-                            aria-label={`Delete ${src.name}`}
-                            className="h-9 w-9 rounded-md bg-[#181b21] hover:bg-[#e31937]/20 border border-[#272c36] hover:border-[#e31937]/40 text-[#9ca3af] hover:text-[#fda4af] flex items-center justify-center cursor-pointer ml-auto"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                            </div>
+
+                            {src.type === 'm3u-url' && (
+                              <>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-[#9ca3af] mb-1">
+                                    Playlist URL
+                                  </label>
+                                  <input
+                                    type="url"
+                                    value={editUrl}
+                                    onChange={(e) => setEditUrl(e.target.value)}
+                                    className="w-full h-10 px-3 rounded-lg bg-[#0b0d11] border border-[#252a34] text-xs font-mono text-white"
+                                  />
+                                </div>
+                                <label className="flex items-center gap-2 text-xs text-[#c7ccd4] cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={editUseProxy}
+                                    onChange={(e) => setEditUseProxy(e.target.checked)}
+                                    className="h-4 w-4 accent-[#e31937]"
+                                  />
+                                  <span>Use CORS proxy from Tuning</span>
+                                </label>
+                              </>
+                            )}
+
+                            {src.type === 'xtream' && (
+                              <>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-[#9ca3af] mb-1">
+                                    Server URL
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editServer}
+                                    onChange={(e) => setEditServer(e.target.value)}
+                                    className="w-full h-10 px-3 rounded-lg bg-[#0b0d11] border border-[#252a34] text-xs font-mono text-white"
+                                  />
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-[#9ca3af] mb-1">
+                                      Username
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editUser}
+                                      onChange={(e) => setEditUser(e.target.value)}
+                                      className="w-full h-10 px-3 rounded-lg bg-[#0b0d11] border border-[#252a34] text-xs font-mono text-white"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-[#9ca3af] mb-1">
+                                      Password
+                                    </label>
+                                    <input
+                                      type="password"
+                                      value={editPass}
+                                      onChange={(e) => setEditPass(e.target.value)}
+                                      className="w-full h-10 px-3 rounded-lg bg-[#0b0d11] border border-[#252a34] text-xs font-mono text-white"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditFormat('m3u8')}
+                                    className={`h-9 rounded-md border text-xs font-medium cursor-pointer ${
+                                      editFormat === 'm3u8'
+                                        ? 'bg-[#e31937]/15 border-[#e31937] text-white'
+                                        : 'bg-[#0b0d11] border-[#252a34] text-[#9ca3af]'
+                                    }`}
+                                  >
+                                    HLS (.m3u8)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditFormat('ts')}
+                                    className={`h-9 rounded-md border text-xs font-medium cursor-pointer ${
+                                      editFormat === 'ts'
+                                        ? 'bg-[#e31937]/15 border-[#e31937] text-white'
+                                        : 'bg-[#0b0d11] border-[#252a34] text-[#9ca3af]'
+                                    }`}
+                                  >
+                                    MPEG-TS (.ts)
+                                  </button>
+                                </div>
+                                <label className="flex items-center gap-2 text-xs text-[#c7ccd4] cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={editUseProxy}
+                                    onChange={(e) => setEditUseProxy(e.target.checked)}
+                                    className="h-4 w-4 accent-[#e31937]"
+                                  />
+                                  <span>Use CORS proxy from Tuning</span>
+                                </label>
+                              </>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={editSaving}
+                                onClick={() => void handleSaveEdit(src, false)}
+                                className="h-9 px-3.5 rounded-md bg-[#222631] hover:bg-[#2c3140] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                              >
+                                {editSaving ? 'Saving...' : 'Save'}
+                              </button>
+                              {canRefresh && (
+                                <button
+                                  type="button"
+                                  disabled={editSaving}
+                                  onClick={() => void handleSaveEdit(src, true)}
+                                  className="h-9 px-3.5 rounded-md bg-[#e31937] hover:bg-[#c8142f] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {editSaving ? 'Reloading...' : 'Save & Reload'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={editSaving}
+                                onClick={cancelEditing}
+                                className="h-9 px-3 rounded-md text-xs text-[#9ca3af] hover:text-white cursor-pointer ml-auto"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm font-semibold text-white truncate">
+                                  {src.name}
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#9ca3af] font-mono tabular-nums">
+                                  <span className="font-sans">{sourceTypeLabel(src)}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{src.channelCount.toLocaleString()} live</span>
+                                  {(src.movieCount || 0) > 0 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{(src.movieCount || 0).toLocaleString()} movies</span>
+                                    </>
+                                  )}
+                                  {(src.seriesCount || 0) > 0 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{(src.seriesCount || 0).toLocaleString()} series</span>
+                                    </>
+                                  )}
+                                </div>
+                                {src.xtream?.account && (
+                                  <div className="mt-1 text-xs text-[#7f8796] flex flex-wrap items-center gap-x-2">
+                                    <span>Status: {src.xtream.account.status}</span>
+                                    {src.xtream.account.expDate && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>Exp {src.xtream.account.expDate}</span>
+                                      </>
+                                    )}
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono tabular-nums">
+                                      {src.xtream.account.activeCons}/{src.xtream.account.maxConnections} conn
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="mt-3 flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onSelectSource(src.id)}
+                                className={`h-9 px-3.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
+                                  isActive
+                                    ? 'bg-[#e31937] text-white'
+                                    : 'bg-[#1d212b] hover:bg-[#272c38] text-[#e5e7eb]'
+                                }`}
+                              >
+                                {isActive && <Check className="h-3.5 w-3.5" />}
+                                {isActive ? 'Open Live' : 'Use Playlist'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEditing(src)}
+                                aria-label={`Edit ${src.name}`}
+                                title="Edit playlist"
+                                className="h-9 w-9 rounded-md bg-[#181b21] hover:bg-[#242934] border border-[#272c36] text-[#c7ccd4] flex items-center justify-center cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              {canRefresh && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRefreshClick(src)}
+                                  disabled={refreshingId === src.id}
+                                  aria-label={`Refresh ${src.name}`}
+                                  title="Refresh playlist"
+                                  className="h-9 w-9 rounded-md bg-[#181b21] hover:bg-[#242934] border border-[#272c36] text-[#c7ccd4] flex items-center justify-center cursor-pointer disabled:opacity-50"
+                                >
+                                  <RefreshCw
+                                    className={`h-3.5 w-3.5 ${refreshingId === src.id ? 'animate-spin' : ''}`}
+                                  />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteSource(src.id)}
+                                aria-label={`Delete ${src.name}`}
+                                title="Delete playlist"
+                                className="h-9 w-9 rounded-md bg-[#181b21] hover:bg-[#e31937]/20 border border-[#272c36] hover:border-[#e31937]/40 text-[#9ca3af] hover:text-[#fda4af] flex items-center justify-center cursor-pointer ml-auto"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     );
                   })}

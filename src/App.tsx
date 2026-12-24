@@ -13,6 +13,7 @@ import {
   getMoviesForSource,
   getSeriesForSource,
   saveSourceLibrary,
+  saveSourceMetadata,
   deleteSource as deleteSourceDb,
 } from './lib/db';
 import {
@@ -261,6 +262,23 @@ export default function App() {
       }
     },
     [activeSourceId, handleAddOrUpdateSource, settings.corsProxyUrl]
+  );
+
+  const handleUpdateSource = useCallback(
+    async (updated: PlaylistSource, reloadAfter = false) => {
+      if (reloadAfter && (updated.type === 'm3u-url' || updated.type === 'xtream')) {
+        await handleRefreshSource(updated);
+        return;
+      }
+      await saveSourceMetadata(updated);
+      setSources((prev) =>
+        prev
+          .map((s) => (s.id === updated.id ? updated : s))
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+      );
+      showToast(`Saved ${updated.name}`);
+    },
+    [handleRefreshSource, showToast]
   );
 
   const handleDeleteSource = useCallback(
@@ -615,6 +633,7 @@ export default function App() {
             activeSourceId={activeSourceId}
             settings={settings}
             onAddOrUpdateSource={handleAddOrUpdateSource}
+            onUpdateSource={handleUpdateSource}
             onSelectSource={(id) => void handleSelectSource(id)}
             onRefreshSource={handleRefreshSource}
             onDeleteSource={handleDeleteSource}

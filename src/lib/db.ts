@@ -158,3 +158,17 @@ export async function deleteSource(sourceId: string): Promise<void> {
     tx.onerror = () => resolve();
   });
 }
+
+export async function saveSourceMetadata(source: PlaylistSource): Promise<void> {
+  const db = await openDb();
+  if (!db) {
+    memSources.set(source.id, source);
+    return;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_SOURCES, 'readwrite');
+    tx.objectStore(STORE_SOURCES).put(source);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to update playlist.'));
+  });
+}
