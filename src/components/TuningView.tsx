@@ -1,0 +1,262 @@
+import { RotateCcw } from 'lucide-react';
+import {
+  BufferProfile,
+  DecoderMode,
+  PlayerSettings,
+  ResolutionCap,
+} from '../types/iptv';
+import { BUFFER_PROFILES, DEFAULT_SETTINGS } from '../lib/settings';
+
+interface TuningViewProps {
+  settings: PlayerSettings;
+  onUpdateSettings: (patch: Partial<PlayerSettings>) => void;
+}
+
+function ToggleRow({
+  title,
+  description,
+  checked,
+  onChange,
+}: {
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onChange(!checked)}
+      role="switch"
+      aria-checked={checked}
+      className="w-full py-4 px-4 sm:px-5 flex items-center justify-between gap-4 text-left hover:bg-[#15181f] transition-colors duration-100 cursor-pointer"
+    >
+      <div className="min-w-0">
+        <div className="text-sm font-medium text-[#f4f5f7]">{title}</div>
+        <div className="text-xs text-[#8e95a3] mt-0.5 leading-relaxed">{description}</div>
+      </div>
+      <span
+        className={`h-7 w-12 shrink-0 rounded-full p-0.5 transition-colors duration-150 flex items-center ${
+          checked ? 'bg-[#e31937]' : 'bg-[#2a2f3a]'
+        }`}
+      >
+        <span
+          className={`h-6 w-6 rounded-full bg-white transition-transform duration-150 ${
+            checked ? 'translate-x-5' : 'translate-x-0'
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
+
+export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
+  const profiles: BufferProfile[] = ['intel-smooth', 'fast-zap', 'stability-max'];
+  const caps: Array<{ id: ResolutionCap; label: string; hint: string }> = [
+    { id: 'auto', label: 'Auto', hint: 'Match screen' },
+    { id: '480', label: '480p max', hint: 'Lowest CPU' },
+    { id: '720', label: '720p max', hint: 'MCU2 sweet spot' },
+    { id: '1080', label: '1080p max', hint: 'Full HD' },
+  ];
+
+  const decoders: Array<{ id: DecoderMode; label: string; hint: string }> = [
+    { id: 'hlsjs', label: 'HLS.js Worker', hint: 'Recommended for Tesla Chromium' },
+    { id: 'native', label: 'Native Video', hint: 'Direct browser playback' },
+  ];
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-[#090a0c]">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#20242d]">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-white">Performance Tuning</h1>
+            <p className="text-sm text-[#9ca3af] mt-1">
+              Calibrated for smooth decoding and minimal buffering on Tesla Intel Atom (MCU2) Chromium.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onUpdateSettings(DEFAULT_SETTINGS)}
+            className="h-11 px-4 rounded-lg bg-[#161920] hover:bg-[#222631] border border-[#2a2f3a] text-sm font-medium text-[#d1d5db] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="h-4 w-4" />
+            Reset Defaults
+          </button>
+        </div>
+
+        {/* Buffer Profiles */}
+        <section>
+          <h2 className="text-sm font-semibold text-white mb-3">Buffer Profile</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {profiles.map((id) => {
+              const p = BUFFER_PROFILES[id];
+              const active = settings.bufferProfile === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ bufferProfile: id })}
+                  className={`p-4 rounded-xl border text-left transition-colors duration-100 cursor-pointer flex flex-col justify-between ${
+                    active
+                      ? 'bg-[#e31937]/12 border-[#e31937]'
+                      : 'bg-[#111317] border-[#20242d] hover:border-[#343a47]'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-white">{p.label}</span>
+                      {active && (
+                        <span className="text-[11px] font-medium text-[#e31937]">Active</span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#9ca3af] mt-1.5 leading-relaxed">{p.summary}</p>
+                  </div>
+                  <div className="mt-4 pt-3 border-t border-[#222630] font-mono text-[11px] tabular-nums text-[#c7ccd4]">
+                    {p.targetBufferSec}s target · {p.maxBufferSec}s max · {p.fragRetries} retries
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Resolution Cap & Decoder */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+          <div>
+            <h2 className="text-sm font-semibold text-white mb-3">Resolution Cap</h2>
+            <div className="grid grid-cols-2 gap-2">
+              {caps.map((cap) => {
+                const active = settings.resolutionCap === cap.id;
+                return (
+                  <button
+                    key={cap.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ resolutionCap: cap.id })}
+                    className={`h-14 px-3.5 rounded-lg border text-left cursor-pointer transition-colors duration-100 ${
+                      active
+                        ? 'bg-[#e31937]/12 border-[#e31937]'
+                        : 'bg-[#111317] border-[#20242d] hover:border-[#343a47]'
+                    }`}
+                  >
+                    <div className="text-sm font-medium text-white font-mono">{cap.label}</div>
+                    <div className="text-[11px] text-[#8e95a3] mt-0.5">{cap.hint}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <h2 className="text-sm font-semibold text-white mb-3">Playback Engine</h2>
+            <div className="space-y-2">
+              {decoders.map((dec) => {
+                const active = settings.decoderMode === dec.id;
+                return (
+                  <button
+                    key={dec.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ decoderMode: dec.id })}
+                    className={`w-full h-14 px-4 rounded-lg border text-left cursor-pointer transition-colors duration-100 ${
+                      active
+                        ? 'bg-[#e31937]/12 border-[#e31937]'
+                        : 'bg-[#111317] border-[#20242d] hover:border-[#343a47]'
+                    }`}
+                  >
+                    <div className="text-sm font-medium text-white">{dec.label}</div>
+                    <div className="text-[11px] text-[#8e95a3] mt-0.5">{dec.hint}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Toggle Switches */}
+        <section className="bg-[#111317] border border-[#20242d] rounded-xl overflow-hidden divide-y divide-[#1c2028]">
+          <ToggleRow
+            title="Web Worker Demuxing"
+            description="Moves HLS packet parsing onto a background thread to prevent UI stutter on Intel Atom."
+            checked={settings.useWebWorker}
+            onChange={(v) => onUpdateSettings({ useWebWorker: v })}
+          />
+          <ToggleRow
+            title="Auto-Convert .ts to .m3u8"
+            description="Rewrites Xtream MPEG-TS links to HLS so Chromium can play them natively."
+            checked={settings.convertTsToM3u8}
+            onChange={(v) => onUpdateSettings({ convertTsToM3u8: v })}
+          />
+          <ToggleRow
+            title="Auto-Reconnect on Stall"
+            description="Automatically retries dropped streams with backoff during LTE handoffs."
+            checked={settings.autoReconnect}
+            onChange={(v) => onUpdateSettings({ autoReconnect: v })}
+          />
+          <ToggleRow
+            title="Disable Channel Logos"
+            description="Uses crisp text monograms to save RAM and cut failed image requests on large lists."
+            checked={settings.disableLogos}
+            onChange={(v) => onUpdateSettings({ disableLogos: v })}
+          />
+          <ToggleRow
+            title="Show Live Metrics"
+            description="Displays real resolution, buffer seconds, and bitrate beneath the active channel."
+            checked={settings.showLiveMetrics}
+            onChange={(v) => onUpdateSettings({ showLiveMetrics: v })}
+          />
+          <ToggleRow
+            title="Auto-Hide Control Bar"
+            description="Fades the bottom strip after 4 seconds of active playback until tapped."
+            checked={settings.autoHideControls}
+            onChange={(v) => onUpdateSettings({ autoHideControls: v })}
+          />
+        </section>
+
+        {/* Optional CORS Proxy */}
+        <section className="bg-[#111317] border border-[#20242d] rounded-xl p-5">
+          <h2 className="text-sm font-semibold text-white">Optional CORS / HTTPS Proxy Prefix</h2>
+          <p className="text-xs text-[#9ca3af] mt-1 leading-relaxed">
+            When hosted on GitHub Pages (HTTPS), browsers block mixed HTTP streams or servers without CORS headers. Leave blank to connect directly, or paste your own proxy URL prefix (supports <span className="font-mono text-[#d1d5db]">{'{url}'}</span> placeholder).
+          </p>
+          <input
+            type="url"
+            value={settings.corsProxyUrl}
+            onChange={(e) => onUpdateSettings({ corsProxyUrl: e.target.value })}
+            placeholder="https://your-worker.example.workers.dev/?url="
+            className="mt-3 w-full h-11 px-3.5 rounded-lg bg-[#0b0d11] border border-[#252a34] text-sm font-mono text-white placeholder:text-[#6b7280]"
+          />
+        </section>
+
+        {/* Keyboard Controls */}
+        <section className="pt-2 pb-6">
+          <h2 className="text-sm font-semibold text-white mb-3">Keyboard Shortcuts</h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-2 text-xs text-[#9ca3af]">
+            <div className="flex items-center justify-between py-1.5 border-b border-[#1c2028]">
+              <span>Next / Prev Channel</span>
+              <span className="font-mono text-[#e5e7eb]">↓ / ↑</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-[#1c2028]">
+              <span>Play / Pause</span>
+              <span className="font-mono text-[#e5e7eb]">Space</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-[#1c2028]">
+              <span>Mute</span>
+              <span className="font-mono text-[#e5e7eb]">M</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-[#1c2028]">
+              <span>Theater Mode</span>
+              <span className="font-mono text-[#e5e7eb]">F</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-[#1c2028]">
+              <span>Channel Drawer</span>
+              <span className="font-mono text-[#e5e7eb]">S</span>
+            </div>
+            <div className="flex items-center justify-between py-1.5 border-b border-[#1c2028]">
+              <span>Search Channels</span>
+              <span className="font-mono text-[#e5e7eb]">/</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

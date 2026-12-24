@@ -1,0 +1,6 @@
+{
+  "name": "CabinTV",
+  "description": "Lightweight IPTV live player tuned for Tesla Intel Atom browsers and static GitHub Pages hosting, featuring M3U and Xtream Codes playlist management with adaptive HLS buffering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
