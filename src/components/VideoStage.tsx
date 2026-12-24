@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, MutableRefObject } from 'react';
 import Hls from 'hls.js';
 import {
   Play,
@@ -32,6 +32,14 @@ import {
 } from '../lib/settings';
 import idleStageImg from '../assets/images/player_idle_stage_1798123846435.jpg';
 
+export interface VideoStageHandle {
+  togglePlayPause: () => void;
+  play: () => void;
+  pause: () => void;
+  seekTo: (seconds: number) => void;
+  skipBy: (deltaSeconds: number) => void;
+}
+
 interface VideoStageProps {
   channel: Channel | null;
   hasAnySources: boolean;
@@ -48,6 +56,8 @@ interface VideoStageProps {
   onOpenSources: () => void;
   onLoadTestStreams: () => void;
   onUpdateSettings: (patch: Partial<PlayerSettings>) => void;
+  controlRef?: MutableRefObject<VideoStageHandle | null>;
+  onStatsChange?: (stats: PlaybackStats) => void;
 }
 
 const INITIAL_STATS: PlaybackStats = {
@@ -125,6 +135,8 @@ export function VideoStage({
   onOpenSources,
   onLoadTestStreams,
   onUpdateSettings,
+  controlRef,
+  onStatsChange,
 }: VideoStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -645,6 +657,52 @@ export function VideoStage({
       v.pause();
     }
   }, [channel]);
+
+  useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = {
+      togglePlayPause,
+      play: () => {
+        const v = videoRef.current;
+        if (v && channel) v.play().catch(() => {});
+      },
+      pause: () => {
+        const v = videoRef.current;
+        if (v) v.pause();
+      },
+      seekTo: (seconds: number) => {
+        const v = videoRef.current;
+        if (!v || !Number.isFinite(seconds)) return;
+        const maxDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : seconds;
+        const target = Math.max(0, Math.min(maxDur, seconds));
+        try {
+          v.currentTime = target;
+          setStats((prev) => ({ ...prev, currentTime: target }));
+        } catch {
+          // Ignore seek errors before metadata is loaded
+        }
+      },
+      skipBy: (deltaSeconds: number) => {
+        const v = videoRef.current;
+        if (!v || !Number.isFinite(deltaSeconds)) return;
+        const maxDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
+        const target = Math.max(0, Math.min(maxDur, v.currentTime + deltaSeconds));
+        try {
+          v.currentTime = target;
+          setStats((prev) => ({ ...prev, currentTime: target }));
+        } catch {
+          // Ignore
+        }
+      },
+    };
+    return () => {
+      controlRef.current = null;
+    };
+  }, [controlRef, togglePlayPause, channel]);
+
+  useEffect(() => {
+    onStatsChange?.(stats);
+  }, [stats, onStatsChange]);
 
   const toggleFullscreen = useCallback(() => {
     const el = stageRef.current;

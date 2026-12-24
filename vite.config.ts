@@ -41,6 +41,12 @@ export default defineConfig(() => {
             if (id.includes('node_modules/mpegts.js')) {
               return 'mpegts';
             }
+            if (id.includes('node_modules/peerjs')) {
+              return 'peerjs';
+            }
+            if (id.includes('node_modules/qrcode')) {
+              return 'qrcode';
+            }
             return undefined;
           },
         },

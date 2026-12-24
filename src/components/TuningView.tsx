@@ -1,67 +1,22 @@
-import { useState } from 'react';
-import { RotateCcw, Copy, Check } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { RotateCcw, Copy, Check, Star, Eye, EyeOff, Search, X } from 'lucide-react';
 import {
   BufferProfile,
   DecoderMode,
+  GroupSummary,
+  MediaKind,
   PlayerSettings,
   ResolutionCap,
 } from '../types/iptv';
-import { BUFFER_PROFILES, DEFAULT_SETTINGS } from '../lib/settings';
-
-const WORKER_SNIPPET = `export default {
-  async fetch(request) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, {
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-          "Access-Control-Allow-Headers": "Range, Content-Type",
-        },
-      });
-    }
-    const reqUrl = new URL(request.url);
-    const target = reqUrl.searchParams.get("url");
-    if (!target || !/^https?:\\/\\//i.test(target)) {
-      return new Response("Missing valid url parameter", { status: 400 });
-    }
-    const headers = new Headers();
-    const range = request.headers.get("Range");
-    if (range) headers.set("Range", range);
-    const upstream = await fetch(target, { headers, redirect: "follow" });
-    const contentType = upstream.headers.get("Content-Type") || "";
-    const outHeaders = new Headers();
-    outHeaders.set("Access-Control-Allow-Origin", "*");
-    outHeaders.set("Access-Control-Expose-Headers", "Content-Length, Content-Range");
-    if (contentType) outHeaders.set("Content-Type", contentType);
-    const rangeResp = upstream.headers.get("Content-Range");
-    if (rangeResp) outHeaders.set("Content-Range", rangeResp);
-    const len = upstream.headers.get("Content-Length");
-    if (len) outHeaders.set("Content-Length", len);
-
-    const isM3u8 = target.toLowerCase().includes(".m3u8") || contentType.includes("mpegurl");
-    if (isM3u8) {
-      const base = upstream.url || target;
-      const origin = reqUrl.origin + "/?url=";
-      const text = await upstream.text();
-      const rewritten = text
-        .split(/\\r?\\n/)
-        .map((line) => {
-          const t = line.trim();
-          if (!t || t.startsWith("#")) return line;
-          const abs = new URL(t, base).href;
-          return origin + encodeURIComponent(abs);
-        })
-        .join("\\n");
-      outHeaders.delete("Content-Length");
-      return new Response(rewritten, { status: upstream.status, headers: outHeaders });
-    }
-    return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
-  },
-};`;
+import { BUFFER_PROFILES, DEFAULT_SETTINGS, parseHiddenKeywords } from '../lib/settings';
+import { WORKER_RELAY_SNIPPET } from '../lib/remoteTransport';
 
 interface TuningViewProps {
   settings: PlayerSettings;
+  groups: GroupSummary[];
   onUpdateSettings: (patch: Partial<PlayerSettings>) => void;
+  onToggleFavoriteGroup: (group: string) => void;
+  onToggleHiddenGroup: (group: string) => void;
 }
 
 function ToggleRow({
@@ -102,14 +57,73 @@ function ToggleRow({
   );
 }
 
-export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
+export function TuningView({
+  settings,
+  groups,
+  onUpdateSettings,
+  onToggleFavoriteGroup,
+  onToggleHiddenGroup,
+}: TuningViewProps) {
   const [copiedWorker, setCopiedWorker] = useState(false);
+  const [groupScope, setGroupScope] = useState<'all' | MediaKind>('all');
+  const [groupSearch, setGroupSearch] = useState('');
+  const [groupLimit, setGroupLimit] = useState(100);
 
   const handleCopyWorker = () => {
-    navigator.clipboard?.writeText(WORKER_SNIPPET).then(() => {
+    navigator.clipboard?.writeText(WORKER_RELAY_SNIPPET).then(() => {
       setCopiedWorker(true);
       window.setTimeout(() => setCopiedWorker(false), 2000);
     }).catch(() => {});
+  };
+
+  const keywordList = useMemo(
+    () => parseHiddenKeywords(settings.hiddenKeywords),
+    [settings.hiddenKeywords]
+  );
+
+  const hiddenGroupSet = useMemo(
+    () => new Set(settings.hiddenGroups),
+    [settings.hiddenGroups]
+  );
+
+  const favoriteGroupSet = useMemo(
+    () => new Set(settings.favoriteGroups),
+    [settings.favoriteGroups]
+  );
+
+  const filteredGroups = useMemo(() => {
+    const q = groupSearch.trim().toLowerCase();
+    const list = groups.filter((g) => {
+      if (groupScope !== 'all' && g.kind !== groupScope) return false;
+      if (q && !g.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    // Sort: favorite groups first, then alphabetical
+    return [...list].sort((a, b) => {
+      const aFav = favoriteGroupSet.has(a.name) ? 0 : 1;
+      const bFav = favoriteGroupSet.has(b.name) ? 0 : 1;
+      if (aFav !== bFav) return aFav - bFav;
+      const cmp = a.name.localeCompare(b.name);
+      return cmp !== 0 ? cmp : a.kind.localeCompare(b.kind);
+    });
+  }, [groups, groupScope, groupSearch, favoriteGroupSet]);
+
+  const keywordHiddenCount = useMemo(() => {
+    if (keywordList.length === 0) return 0;
+    return groups.filter((g) => {
+      const lower = g.name.toLowerCase();
+      return keywordList.some((kw) => lower.includes(kw));
+    }).length;
+  }, [groups, keywordList]);
+
+  const handleHideFiltered = () => {
+    const merged = new Set(settings.hiddenGroups);
+    for (const g of filteredGroups) merged.add(g.name);
+    onUpdateSettings({ hiddenGroups: Array.from(merged) });
+  };
+
+  const handleShowAllHidden = () => {
+    onUpdateSettings({ hiddenGroups: [] });
   };
 
   const profiles: BufferProfile[] = ['intel-smooth', 'fast-zap', 'stability-max'];
@@ -278,6 +292,224 @@ export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
           />
         </section>
 
+        {/* Keyword Filtering & Touch-Friendly Group Manager */}
+        <section className="space-y-4">
+          <div className="bg-[#111317] border border-[#20242d] rounded-xl p-5">
+            <h2 className="text-sm font-semibold text-white">Hide by Keywords</h2>
+            <p className="text-xs text-[#9ca3af] mt-1 leading-relaxed">
+              Enter a comma-separated list of words to hide matching groups and titles across Live TV, Movies, and Series (case-insensitive, e.g. <span className="font-mono text-[#d1d5db]">tamil, telugu, france</span>).
+            </p>
+            <div className="mt-3 flex items-center gap-2">
+              <input
+                type="text"
+                value={settings.hiddenKeywords}
+                onChange={(e) => onUpdateSettings({ hiddenKeywords: e.target.value })}
+                placeholder="tamil, telugu, adult, sports 2"
+                className="flex-1 min-w-0 h-11 px-3.5 rounded-lg bg-[#0b0d11] border border-[#252a34] text-sm text-white placeholder:text-[#6b7280]"
+              />
+              {settings.hiddenKeywords && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ hiddenKeywords: '' })}
+                  className="h-11 px-4 rounded-lg bg-[#181b21] hover:bg-[#232730] border border-[#2a2f3a] text-xs font-medium text-[#d1d5db] cursor-pointer whitespace-nowrap"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {keywordList.length > 0 && (
+              <div className="mt-2.5 text-xs text-[#9ca3af] font-mono tabular-nums">
+                {keywordList.length} keyword{keywordList.length === 1 ? '' : 's'} active
+                {groups.length > 0 ? ` · hides ${keywordHiddenCount} group${keywordHiddenCount === 1 ? '' : 's'}` : ''}
+              </div>
+            )}
+          </div>
+
+          <div id="group-manager" className="bg-[#111317] border border-[#20242d] rounded-xl overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-[#1c2028] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Manage Groups</h2>
+                  <p className="text-xs text-[#9ca3af] mt-0.5 font-mono tabular-nums">
+                    {groups.length.toLocaleString()} total · {settings.favoriteGroups.length} favorited · {settings.hiddenGroups.length} hidden
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {settings.hiddenGroups.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleShowAllHidden}
+                      className="h-10 px-3 rounded-lg bg-[#181b21] hover:bg-[#232730] border border-[#2a2f3a] text-xs font-medium text-[#e5e7eb] cursor-pointer whitespace-nowrap"
+                    >
+                      Show All
+                    </button>
+                  )}
+                  {groupSearch.trim() && filteredGroups.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleHideFiltered}
+                      className="h-10 px-3 rounded-lg bg-[#e31937]/15 hover:bg-[#e31937]/25 border border-[#e31937]/40 text-xs font-medium text-[#fecdd3] cursor-pointer whitespace-nowrap"
+                    >
+                      Hide {filteredGroups.length} Matches
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Search className="h-4 w-4 text-[#6b7280] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={groupSearch}
+                    onChange={(e) => {
+                      setGroupSearch(e.target.value);
+                      setGroupLimit(100);
+                    }}
+                    placeholder="Find a group (e.g. Sports, Tamil, News)..."
+                    className="w-full h-11 pl-9 pr-9 rounded-lg bg-[#0b0d11] border border-[#252a34] text-sm text-white placeholder:text-[#6b7280]"
+                  />
+                  {groupSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupSearch('')}
+                      aria-label="Clear group search"
+                      className="h-9 w-9 absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-[#9ca3af] hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-4 gap-1 p-1 bg-[#0b0d11] rounded-lg border border-[#1c2028] shrink-0">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'live', label: 'Live' },
+                      { id: 'movie', label: 'Movies' },
+                      { id: 'series', label: 'Series' },
+                    ] as Array<{ id: 'all' | MediaKind; label: string }>
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setGroupScope(tab.id);
+                        setGroupLimit(100);
+                      }}
+                      className={`h-9 px-3 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                        groupScope === tab.id ? 'bg-[#222631] text-white' : 'text-[#8e95a3] hover:text-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {groups.length === 0 ? (
+              <div className="p-6 text-center text-sm text-[#8e95a3]">
+                Load a playlist in Sources to manage its groups here.
+              </div>
+            ) : filteredGroups.length === 0 ? (
+              <div className="p-6 text-center text-sm text-[#8e95a3]">
+                No groups match your search.
+              </div>
+            ) : (
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-[#1c2028]">
+                {filteredGroups.slice(0, groupLimit).map((g) => {
+                  const isFav = favoriteGroupSet.has(g.name);
+                  const isManuallyHidden = hiddenGroupSet.has(g.name);
+                  const gLower = g.name.toLowerCase();
+                  const isKeywordHidden =
+                    keywordList.length > 0 && keywordList.some((kw) => gLower.includes(kw));
+                  const isHidden = isManuallyHidden || isKeywordHidden;
+                  const kindLabel = g.kind === 'movie' ? 'Movies' : g.kind === 'series' ? 'Series' : 'Live';
+
+                  return (
+                    <div
+                      key={`${g.kind}:${g.name}`}
+                      className={`min-h-[56px] px-4 py-2 flex items-center justify-between gap-3 ${
+                        isHidden ? 'bg-[#0c0e12]' : 'hover:bg-[#15181f]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-sm font-medium truncate ${
+                            isHidden ? 'text-[#6b7280] line-through' : 'text-[#f4f5f7]'
+                          }`}
+                        >
+                          {g.name}
+                        </div>
+                        <div className="text-[11px] text-[#7f8796] font-mono tabular-nums flex items-center gap-1.5 mt-0.5">
+                          <span className="font-sans">{kindLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{g.count.toLocaleString()}</span>
+                          {isKeywordHidden && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-sans text-[#f59e0b]">Keyword hidden</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavoriteGroup(g.name)}
+                          aria-label={isFav ? `Unfavorite ${g.name}` : `Favorite ${g.name}`}
+                          className={`h-11 w-11 rounded-lg border flex items-center justify-center cursor-pointer transition-colors duration-100 ${
+                            isFav
+                              ? 'bg-[#f59e0b]/15 border-[#f59e0b] text-[#fbbf24]'
+                              : 'bg-[#161920] border-[#232730] text-[#8e95a3] hover:text-white'
+                          }`}
+                        >
+                          <Star className="h-4 w-4" fill={isFav ? 'currentColor' : 'none'} />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onToggleHiddenGroup(g.name)}
+                          disabled={isKeywordHidden && !isManuallyHidden}
+                          className={`h-11 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-100 whitespace-nowrap disabled:opacity-60 ${
+                            isHidden
+                              ? 'bg-[#1c1416] border-[#e31937]/40 text-[#fda4af] hover:bg-[#2a171b]'
+                              : 'bg-[#161920] border-[#272c36] text-[#e5e7eb] hover:bg-[#222631]'
+                          }`}
+                        >
+                          {isHidden ? (
+                            <>
+                              <EyeOff className="h-4 w-4" />
+                              <span>Hidden</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="h-4 w-4" />
+                              <span>Shown</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {filteredGroups.length > groupLimit && (
+                  <div className="p-3 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setGroupLimit((n) => n + 100)}
+                      className="h-10 px-4 rounded-lg bg-[#181b21] hover:bg-[#232730] border border-[#2a2f3a] text-xs font-medium text-white cursor-pointer"
+                    >
+                      Show More ({filteredGroups.length - groupLimit} remaining)
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* Optional CORS Proxy */}
         <section className="bg-[#111317] border border-[#20242d] rounded-xl p-5">
           <h2 className="text-sm font-semibold text-white">Optional CORS / HTTPS Proxy Prefix</h2>
@@ -294,11 +526,11 @@ export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
 
           <details className="mt-3 group">
             <summary className="text-xs font-medium text-[#c7ccd4] hover:text-white cursor-pointer select-none py-1">
-              Need a free proxy? Copy Cloudflare Worker setup
+              Need a free proxy + Mobile Remote relay? Copy Cloudflare Worker setup
             </summary>
             <div className="mt-2 pt-3 border-t border-[#1c2028] space-y-3">
               <p className="text-xs text-[#9ca3af] leading-relaxed">
-                1. Open Cloudflare Workers (free tier) and create a Worker. 2. Paste the code below and deploy. 3. Paste your Worker URL above (for example <span className="font-mono text-[#d1d5db]">https://my-proxy.workers.dev/?url=</span>). It proxies both Xtream API calls and HLS <span className="font-mono text-[#d1d5db]">.m3u8</span> streams with CORS headers.
+                1. Open Cloudflare Workers (free tier) and deploy the code below. 2. For CORS proxying, paste your Worker URL above (e.g. <span className="font-mono text-[#d1d5db]">https://my-proxy.workers.dev/?url=</span>). 3. To enable the LTE/5G Mobile Remote WebSocket relay on the same Worker, add a Durable Object binding named <span className="font-mono text-[#d1d5db]">REMOTE_ROOMS</span> pointing to class <span className="font-mono text-[#d1d5db]">RemoteRoom</span>. If you skip step 3, Mobile Remote automatically falls back to direct P2P.
               </p>
               <div className="flex justify-end">
                 <button
@@ -311,10 +543,25 @@ export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
                 </button>
               </div>
               <pre className="p-3 rounded-lg bg-[#0b0d11] border border-[#20242d] text-[11px] font-mono text-[#cbd5e1] overflow-x-auto max-h-60">
-                {WORKER_SNIPPET}
+                {WORKER_RELAY_SNIPPET}
               </pre>
             </div>
           </details>
+        </section>
+
+        {/* Optional Mobile Remote Relay URL override */}
+        <section className="bg-[#111317] border border-[#20242d] rounded-xl p-5">
+          <h2 className="text-sm font-semibold text-white">Mobile Remote Relay URL (Optional)</h2>
+          <p className="text-xs text-[#9ca3af] mt-1 leading-relaxed">
+            Leave blank to reuse your CORS proxy Worker above (or connect directly via WebRTC P2P). Set a dedicated Worker URL here if you host your <span className="font-mono text-[#d1d5db]">/remote-ws</span> relay separately.
+          </p>
+          <input
+            type="url"
+            value={settings.remoteRelayUrl}
+            onChange={(e) => onUpdateSettings({ remoteRelayUrl: e.target.value })}
+            placeholder="https://your-relay.yourname.workers.dev"
+            className="mt-3 w-full h-11 px-3.5 rounded-lg bg-[#0b0d11] border border-[#252a34] text-sm font-mono text-white placeholder:text-[#6b7280]"
+          />
         </section>
 
         {/* Keyboard Controls */}

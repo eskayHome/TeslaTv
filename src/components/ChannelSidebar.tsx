@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Search, X, Plus, Tv } from 'lucide-react';
+import { Search, X, Plus, Tv, Star, SlidersHorizontal } from 'lucide-react';
 import { Channel, PlaylistSource } from '../types/iptv';
 import { VirtualChannelList } from './VirtualChannelList';
 
@@ -16,6 +16,7 @@ interface ChannelSidebarProps {
   searchQuery: string;
   activeChannelId: string | null;
   favoriteSet: Set<string>;
+  favoriteGroupSet: Set<string>;
   disableLogos: boolean;
   loadingChannels: boolean;
   onSelectSource: (sourceId: string) => void;
@@ -24,7 +25,9 @@ interface ChannelSidebarProps {
   onSearchChange: (q: string) => void;
   onSelectChannel: (channel: Channel) => void;
   onToggleFavorite: (channelId: string) => void;
+  onToggleFavoriteGroup: (group: string) => void;
   onOpenSources: () => void;
+  onOpenGroupManager: () => void;
 }
 
 export function ChannelSidebar({
@@ -38,6 +41,7 @@ export function ChannelSidebar({
   searchQuery,
   activeChannelId,
   favoriteSet,
+  favoriteGroupSet,
   disableLogos,
   loadingChannels,
   onSelectSource,
@@ -46,7 +50,9 @@ export function ChannelSidebar({
   onSearchChange,
   onSelectChannel,
   onToggleFavorite,
+  onToggleFavoriteGroup,
   onOpenSources,
+  onOpenGroupManager,
 }: ChannelSidebarProps) {
   const activeSource = useMemo(
     () => sources.find((s) => s.id === activeSourceId) || null,
@@ -139,37 +145,78 @@ export function ChannelSidebar({
 
         {/* Horizontal Category Filter Strip */}
         {scope === 'all' && categories.length > 1 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            {categories.map((cat) => {
-              const active = selectedCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => onSelectCategory(cat)}
-                  className={`h-9 px-3 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-100 cursor-pointer border ${
-                    active
-                      ? 'bg-[#e31937] border-[#e31937] text-white'
-                      : 'bg-[#161920] border-[#232730] text-[#b4bac6] hover:bg-[#1f232b] hover:text-white'
-                  }`}
-                >
-                  {cat}
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-1.5">
+            <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {categories.map((cat) => {
+                const active = selectedCategory === cat;
+                const isFavGroup = cat !== 'All Groups' && favoriteGroupSet.has(cat);
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => onSelectCategory(cat)}
+                    className={`h-9 px-3 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-100 cursor-pointer border inline-flex items-center gap-1.5 ${
+                      active
+                        ? 'bg-[#e31937] border-[#e31937] text-white'
+                        : 'bg-[#161920] border-[#232730] text-[#b4bac6] hover:bg-[#1f232b] hover:text-white'
+                    }`}
+                  >
+                    {isFavGroup && (
+                      <Star
+                        className={`h-3 w-3 shrink-0 ${active ? 'text-white' : 'text-[#f59e0b]'}`}
+                        fill="currentColor"
+                      />
+                    )}
+                    <span>{cat}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {selectedCategory !== 'All Groups' && (
+              <button
+                type="button"
+                onClick={() => onToggleFavoriteGroup(selectedCategory)}
+                aria-label={
+                  favoriteGroupSet.has(selectedCategory)
+                    ? `Unfavorite ${selectedCategory} group`
+                    : `Favorite ${selectedCategory} group`
+                }
+                title={
+                  favoriteGroupSet.has(selectedCategory)
+                    ? 'Remove group from favorites'
+                    : 'Pin group to favorites'
+                }
+                className={`h-9 w-9 shrink-0 rounded-md border flex items-center justify-center cursor-pointer transition-colors duration-100 ${
+                  favoriteGroupSet.has(selectedCategory)
+                    ? 'bg-[#f59e0b]/15 border-[#f59e0b] text-[#fbbf24]'
+                    : 'bg-[#161920] border-[#232730] text-[#9ca3af] hover:text-white'
+                }`}
+              >
+                <Star
+                  className="h-3.5 w-3.5"
+                  fill={favoriteGroupSet.has(selectedCategory) ? 'currentColor' : 'none'}
+                />
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Count Line (Unboxed metadata) */}
+      {/* Count Line (Unboxed metadata + Manage Groups action) */}
       <div className="px-3.5 py-1.5 text-[11px] font-mono tabular-nums text-[#7f8796] flex items-center justify-between border-b border-[#181b22]">
         <span>
           {filteredChannels.length.toLocaleString()} channel{filteredChannels.length === 1 ? '' : 's'}
+          {activeSource ? ` · ${activeSource.type === 'xtream' ? 'Xtream' : activeSource.type === 'test-streams' ? 'Benchmark' : 'M3U'}` : ''}
         </span>
-        {activeSource && (
-          <span className="truncate max-w-[180px] font-sans">
-            {activeSource.type === 'xtream' ? 'Xtream HLS' : activeSource.type === 'test-streams' ? 'Benchmark' : 'M3U'}
-          </span>
+        {channels.length > 0 && (
+          <button
+            type="button"
+            onClick={onOpenGroupManager}
+            className="font-sans text-[11px] font-medium text-[#b4bac6] hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            Groups
+          </button>
         )}
       </div>
 

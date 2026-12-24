@@ -90,6 +90,17 @@ export interface PlayerSettings {
   autoHideControls: boolean;
   showLiveMetrics: boolean;
   hideAdultContent: boolean;
+  hiddenKeywords: string;
+  hiddenGroups: string[];
+  favoriteGroups: string[];
+  remoteRequireApproval: boolean;
+  remoteRelayUrl: string;
+}
+
+export interface GroupSummary {
+  name: string;
+  kind: MediaKind;
+  count: number;
 }
 
 export interface PlaybackStats {

@@ -1,12 +1,15 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { Plus } from 'lucide-react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Plus, Smartphone } from 'lucide-react';
 import {
   AppView,
   Channel,
+  GroupSummary,
+  PlaybackStats,
   PlayerSettings,
   PlaylistSource,
   SeriesItem,
 } from './types/iptv';
+import { RemoteCommand } from './types/remote';
 import {
   getAllSources,
   getChannelsForSource,
@@ -29,16 +32,47 @@ import {
   saveLastChannelId,
   applyCorsProxy,
   isAdultEntry,
+  parseHiddenKeywords,
+  matchesHiddenKeyword,
 } from './lib/settings';
 import { buildPublicTestStreams, parseM3uPlaylist } from './lib/m3uParser';
 import { fetchXtreamPlaylist } from './lib/xtreamClient';
-import { VideoStage } from './components/VideoStage';
+import { parseRemoteParamsFromUrl } from './lib/remoteTransport';
+import { useRemoteHost } from './hooks/useRemoteHost';
+import { VideoStage, VideoStageHandle } from './components/VideoStage';
 import { ChannelSidebar, SidebarScope } from './components/ChannelSidebar';
 import { MoviesCatalogView, SeriesCatalogView } from './components/MediaCatalogView';
 import { SourcesView } from './components/SourcesView';
 import { TuningView } from './components/TuningView';
+import { RemotePairingSheet } from './components/RemotePairingSheet';
+import { RemoteApprovalBanner } from './components/RemoteApprovalBanner';
+import { MobileRemoteView } from './components/MobileRemoteView';
 
 export default function App() {
+  const [remoteParams, setRemoteParams] = useState(() => parseRemoteParamsFromUrl());
+
+  if (remoteParams.isRemote) {
+    return (
+      <MobileRemoteView
+        initialCode={remoteParams.code}
+        initialRelayUrl={remoteParams.relay}
+        onExitRemoteMode={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('remote');
+          url.searchParams.delete('code');
+          url.searchParams.delete('relay');
+          if (url.hash.startsWith('#/remote')) url.hash = '';
+          window.history.replaceState(null, '', url.toString());
+          setRemoteParams({ isRemote: false, code: '', relay: '' });
+        }}
+      />
+    );
+  }
+
+  return <HostApp />;
+}
+
+function HostApp() {
   const [view, setView] = useState<AppView>('live');
   const [settings, setSettings] = useState<PlayerSettings>(() => loadSettings());
   const [sources, setSources] = useState<PlaylistSource[]>([]);
@@ -66,6 +100,8 @@ export default function App() {
   const [theaterMode, setTheaterMode] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
+  const videoControlRef = useRef<VideoStageHandle | null>(null);
+  const [playbackStats, setPlaybackStats] = useState<PlaybackStats | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -354,30 +390,123 @@ export default function App() {
     setView('live');
   }, []);
 
-  const visibleLiveChannels = useMemo(() => {
-    if (!settings.hideAdultContent) return channels;
-    return channels.filter((c) => !isAdultEntry(c.name, c.group));
-  }, [channels, settings.hideAdultContent]);
+  const hiddenKeywordList = useMemo(
+    () => parseHiddenKeywords(settings.hiddenKeywords),
+    [settings.hiddenKeywords]
+  );
 
-  // If hiding adult content is turned on while an adult live channel is active, stop it immediately
+  const hiddenGroupSet = useMemo(
+    () => new Set(settings.hiddenGroups),
+    [settings.hiddenGroups]
+  );
+
+  const favoriteGroupSet = useMemo(
+    () => new Set(settings.favoriteGroups),
+    [settings.favoriteGroups]
+  );
+
+  const handleToggleFavoriteGroup = useCallback(
+    (group: string) => {
+      setSettings((prev) => {
+        const exists = prev.favoriteGroups.includes(group);
+        const nextFavGroups = exists
+          ? prev.favoriteGroups.filter((g) => g !== group)
+          : [group, ...prev.favoriteGroups];
+        const next = { ...prev, favoriteGroups: nextFavGroups };
+        saveSettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleToggleHiddenGroup = useCallback(
+    (group: string) => {
+      setSettings((prev) => {
+        const exists = prev.hiddenGroups.includes(group);
+        const nextHiddenGroups = exists
+          ? prev.hiddenGroups.filter((g) => g !== group)
+          : [...prev.hiddenGroups, group];
+        const next = { ...prev, hiddenGroups: nextHiddenGroups };
+        saveSettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const allGroupSummaries = useMemo<GroupSummary[]>(() => {
+    const out: GroupSummary[] = [];
+    const tally = (items: Array<{ group: string; name: string }>, kind: 'live' | 'movie' | 'series') => {
+      const counts = new Map<string, number>();
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (kind === 'live' && settings.hideAdultContent && isAdultEntry(item.name, item.group)) {
+          continue;
+        }
+        counts.set(item.group, (counts.get(item.group) || 0) + 1);
+      }
+      counts.forEach((count, name) => {
+        out.push({ name, kind, count });
+      });
+    };
+    tally(channels, 'live');
+    tally(movies, 'movie');
+    tally(seriesList, 'series');
+    return out;
+  }, [channels, movies, seriesList, settings.hideAdultContent]);
+
+  const visibleLiveChannels = useMemo(() => {
+    return channels.filter((c) => {
+      if (settings.hideAdultContent && isAdultEntry(c.name, c.group)) return false;
+      if (hiddenGroupSet.has(c.group)) return false;
+      if (matchesHiddenKeyword(hiddenKeywordList, c.name, c.group)) return false;
+      return true;
+    });
+  }, [channels, settings.hideAdultContent, hiddenGroupSet, hiddenKeywordList]);
+
+  const visibleMovies = useMemo(() => {
+    return movies.filter((m) => {
+      if (hiddenGroupSet.has(m.group)) return false;
+      if (matchesHiddenKeyword(hiddenKeywordList, m.name, m.group)) return false;
+      return true;
+    });
+  }, [movies, hiddenGroupSet, hiddenKeywordList]);
+
+  const visibleSeries = useMemo(() => {
+    return seriesList.filter((s) => {
+      if (hiddenGroupSet.has(s.group)) return false;
+      if (matchesHiddenKeyword(hiddenKeywordList, s.name, s.group)) return false;
+      return true;
+    });
+  }, [seriesList, hiddenGroupSet, hiddenKeywordList]);
+
+  // If hiding adult/groups/keywords hides the currently playing live channel, stop it immediately
   useEffect(() => {
     if (
-      settings.hideAdultContent &&
       activeItem &&
       activeItem.kind !== 'movie' &&
       activeItem.kind !== 'series' &&
-      isAdultEntry(activeItem.name, activeItem.group)
+      ((settings.hideAdultContent && isAdultEntry(activeItem.name, activeItem.group)) ||
+        hiddenGroupSet.has(activeItem.group) ||
+        matchesHiddenKeyword(hiddenKeywordList, activeItem.name, activeItem.group))
     ) {
       setActiveItem(null);
       saveLastChannelId(null);
     }
-  }, [settings.hideAdultContent, activeItem]);
+  }, [settings.hideAdultContent, hiddenGroupSet, hiddenKeywordList, activeItem]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
     for (let i = 0; i < visibleLiveChannels.length; i++) set.add(visibleLiveChannels[i].group);
-    return ['All Groups', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
-  }, [visibleLiveChannels]);
+    const sorted = Array.from(set).sort((a, b) => {
+      const aFav = favoriteGroupSet.has(a) ? 0 : 1;
+      const bFav = favoriteGroupSet.has(b) ? 0 : 1;
+      if (aFav !== bFav) return aFav - bFav;
+      return a.localeCompare(b);
+    });
+    return ['All Groups', ...sorted];
+  }, [visibleLiveChannels, favoriteGroupSet]);
 
   // Reset selectedCategory if it was hidden by the adult filter
   useEffect(() => {
@@ -476,6 +605,156 @@ export default function App() {
 
   const isVodActive = activeItem?.kind === 'movie' || activeItem?.kind === 'series';
 
+  const handleBackAction = useCallback(() => {
+    if (theaterMode) {
+      setTheaterMode(false);
+      setSidebarOpen(!isVodActive);
+    } else if (isVodActive) {
+      setActiveItem(null);
+      saveLastChannelId(null);
+      setSidebarOpen(true);
+      setView(returnView === 'movies' || returnView === 'series' ? returnView : 'live');
+    } else {
+      setActiveItem(null);
+      saveLastChannelId(null);
+    }
+  }, [theaterMode, isVodActive, returnView]);
+
+  const handleRemoteCommand = useCallback(
+    (cmd: RemoteCommand, episodeCache: Map<string, Channel[]>) => {
+      switch (cmd.type) {
+        case 'playback:toggle':
+          videoControlRef.current?.togglePlayPause();
+          break;
+        case 'playback:play':
+          videoControlRef.current?.play();
+          break;
+        case 'playback:pause':
+          videoControlRef.current?.pause();
+          break;
+        case 'playback:seek':
+          videoControlRef.current?.seekTo(cmd.seconds);
+          break;
+        case 'playback:skip':
+          videoControlRef.current?.skipBy(cmd.deltaSeconds);
+          break;
+        case 'volume:set': {
+          const nextVol = Math.max(0, Math.min(1, cmd.volume));
+          handleUpdateSettings({ volume: nextVol, muted: nextVol === 0 });
+          break;
+        }
+        case 'volume:mute':
+          handleUpdateSettings({
+            muted: typeof cmd.muted === 'boolean' ? cmd.muted : !settings.muted,
+          });
+          break;
+        case 'channel:prev':
+          stepItem(-1);
+          break;
+        case 'channel:next':
+          stepItem(1);
+          break;
+        case 'ui:theater':
+          setTheaterMode((prev) => (typeof cmd.enabled === 'boolean' ? cmd.enabled : !prev));
+          break;
+        case 'ui:back':
+          handleBackAction();
+          break;
+        case 'favorite:toggle':
+          if (cmd.target === 'group') {
+            handleToggleFavoriteGroup(cmd.id);
+          } else {
+            handleToggleFavorite(cmd.id);
+          }
+          break;
+        case 'group:visibility':
+          if (typeof cmd.hidden === 'boolean') {
+            setSettings((prev) => {
+              const has = prev.hiddenGroups.includes(cmd.group);
+              if (cmd.hidden && has) return prev;
+              if (!cmd.hidden && !has) return prev;
+              const nextHidden = cmd.hidden
+                ? [...prev.hiddenGroups, cmd.group]
+                : prev.hiddenGroups.filter((g) => g !== cmd.group);
+              const next = { ...prev, hiddenGroups: nextHidden };
+              saveSettings(next);
+              return next;
+            });
+          } else {
+            handleToggleHiddenGroup(cmd.group);
+          }
+          break;
+        case 'item:play': {
+          if (cmd.kind === 'live') {
+            const target = visibleLiveChannels.find((c) => c.id === cmd.itemId);
+            if (target) {
+              if (cmd.scope) setScope(cmd.scope);
+              if (cmd.group) setSelectedCategory(cmd.group);
+              handleSelectLiveChannel(target);
+              setView('live');
+            }
+          } else if (cmd.kind === 'movie') {
+            const pool =
+              cmd.group && cmd.group !== 'All Groups'
+                ? visibleMovies.filter((m) => m.group === cmd.group)
+                : visibleMovies;
+            const target =
+              pool.find((m) => m.id === cmd.itemId) ||
+              visibleMovies.find((m) => m.id === cmd.itemId);
+            if (target) {
+              handlePlayVod(target, pool.length > 0 ? pool : visibleMovies, 'movies');
+            }
+          }
+          break;
+        }
+        case 'episode:play': {
+          const sr = visibleSeries.find((s) => s.id === cmd.seriesId);
+          const eps = episodeCache.get(cmd.seriesId) || sr?.episodes || [];
+          const ep = eps.find((e) => e.id === cmd.episodeId);
+          if (ep) {
+            handlePlayVod(ep, eps, 'series');
+          }
+          break;
+        }
+      }
+    },
+    [
+      handleUpdateSettings,
+      settings.muted,
+      stepItem,
+      handleBackAction,
+      handleToggleFavoriteGroup,
+      handleToggleFavorite,
+      handleToggleHiddenGroup,
+      visibleLiveChannels,
+      visibleMovies,
+      visibleSeries,
+      handleSelectLiveChannel,
+      handlePlayVod,
+    ]
+  );
+
+  const remote = useRemoteHost({
+    enabled: true,
+    activeView: view,
+    activeItem,
+    activeSource,
+    settings,
+    theaterMode,
+    playbackStats,
+    selectedCategory,
+    visibleLiveChannels,
+    visibleMovies,
+    visibleSeries,
+    allGroupSummaries,
+    favoriteSet,
+    favoriteGroupSet,
+    hiddenGroupSet,
+    recents,
+    onExecuteCommand: handleRemoteCommand,
+    onNotify: showToast,
+  });
+
   return (
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-[#090a0c] text-[#f4f5f7]">
       {/* 3-Zone Top Bar Contract (hidden in Theater Mode) */}
@@ -520,8 +799,24 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Single primary action */}
-          <div className="shrink-0">
+          {/* Zone 3: Remote & primary Add Playlist action */}
+          <div className="shrink-0 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => remote.setSheetOpen(true)}
+              aria-label="Open mobile remote pairing"
+              title="Phone Remote"
+              className="h-9 px-2.5 sm:px-3 rounded-lg bg-[#161920] hover:bg-[#222631] border border-[#2a2f3a] text-[#e5e7eb] text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100 relative"
+            >
+              <Smartphone className="h-4 w-4" />
+              <span className="hidden md:inline">Remote</span>
+              {remote.connectedClients.length > 0 && (
+                <span className="h-2 w-2 rounded-full bg-[#10b981] shrink-0" />
+              )}
+              {remote.pendingRequests.length > 0 && remote.connectedClients.length === 0 && (
+                <span className="h-2 w-2 rounded-full bg-[#f59e0b] shrink-0" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setView('sources')}
@@ -560,23 +855,12 @@ export default function App() {
                 }
               }}
               onToggleTheater={() => setTheaterMode((v) => !v)}
-              onBackToMain={() => {
-                if (theaterMode) {
-                  setTheaterMode(false);
-                  setSidebarOpen(!isVodActive);
-                } else if (isVodActive) {
-                  setActiveItem(null);
-                  saveLastChannelId(null);
-                  setSidebarOpen(true);
-                  setView(returnView === 'movies' || returnView === 'series' ? returnView : 'live');
-                } else {
-                  setActiveItem(null);
-                  saveLastChannelId(null);
-                }
-              }}
+              onBackToMain={handleBackAction}
               onOpenSources={() => setView('sources')}
               onLoadTestStreams={() => void handleLoadTestStreams()}
               onUpdateSettings={handleUpdateSettings}
+              controlRef={videoControlRef}
+              onStatsChange={setPlaybackStats}
             />
             {sidebarOpen && !theaterMode && (
               <ChannelSidebar
@@ -590,6 +874,7 @@ export default function App() {
                 searchQuery={searchQuery}
                 activeChannelId={activeItem?.id || null}
                 favoriteSet={favoriteSet}
+                favoriteGroupSet={favoriteGroupSet}
                 disableLogos={settings.disableLogos}
                 loadingChannels={loadingChannels}
                 onSelectSource={(id) => void handleSelectSource(id)}
@@ -598,7 +883,14 @@ export default function App() {
                 onSearchChange={setSearchQuery}
                 onSelectChannel={handleSelectLiveChannel}
                 onToggleFavorite={handleToggleFavorite}
+                onToggleFavoriteGroup={handleToggleFavoriteGroup}
                 onOpenSources={() => setView('sources')}
+                onOpenGroupManager={() => {
+                  setView('tuning');
+                  window.setTimeout(() => {
+                    document.getElementById('group-manager')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 80);
+                }}
               />
             )}
           </>
@@ -606,7 +898,7 @@ export default function App() {
 
         {view === 'movies' && (
           <MoviesCatalogView
-            movies={movies}
+            movies={visibleMovies}
             activeSource={activeSource}
             favoriteSet={favoriteSet}
             disableLogos={settings.disableLogos}
@@ -618,7 +910,7 @@ export default function App() {
 
         {view === 'series' && (
           <SeriesCatalogView
-            seriesList={seriesList}
+            seriesList={visibleSeries}
             activeSource={activeSource}
             corsProxyUrl={settings.corsProxyUrl}
             disableLogos={settings.disableLogos}
@@ -644,9 +936,42 @@ export default function App() {
         {view === 'tuning' && (
           <TuningView
             settings={settings}
+            groups={allGroupSummaries}
             onUpdateSettings={handleUpdateSettings}
+            onToggleFavoriteGroup={handleToggleFavoriteGroup}
+            onToggleHiddenGroup={handleToggleHiddenGroup}
           />
         )}
+
+        {/* Non-blocking approval prompt when pairing sheet is closed */}
+        {!remote.sheetOpen && remote.pendingRequests.length > 0 && (
+          <RemoteApprovalBanner
+            request={remote.pendingRequests[0]}
+            onApprove={remote.approveRequest}
+            onDeny={remote.denyRequest}
+          />
+        )}
+
+        {/* Host QR / Security Code Pairing Sheet */}
+        <RemotePairingSheet
+          open={remote.sheetOpen}
+          code={remote.code}
+          expiresAt={remote.expiresAt}
+          requireApproval={settings.remoteRequireApproval}
+          relayUrl={remote.relayUrl}
+          phase={remote.phase}
+          transport={remote.transport}
+          statusNote={remote.statusNote}
+          pendingRequests={remote.pendingRequests}
+          connectedClients={remote.connectedClients}
+          onClose={() => remote.setSheetOpen(false)}
+          onRotateCode={remote.rotateCode}
+          onToggleApproval={(next) => handleUpdateSettings({ remoteRequireApproval: next })}
+          onApproveRequest={remote.approveRequest}
+          onDenyRequest={remote.denyRequest}
+          onDisconnectAll={remote.disconnectAll}
+          onDisconnectClient={remote.disconnectClient}
+        />
 
         {/* Lightweight flat notification toast */}
         {toast && (

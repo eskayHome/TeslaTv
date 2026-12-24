@@ -21,6 +21,11 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   autoHideControls: false,
   showLiveMetrics: true,
   hideAdultContent: true,
+  hiddenKeywords: '',
+  hiddenGroups: [],
+  favoriteGroups: [],
+  remoteRequireApproval: true,
+  remoteRelayUrl: '',
 };
 
 export interface ProfileSpec {
@@ -271,4 +276,34 @@ export function isAdultEntry(name: string, group: string): boolean {
     ADULT_WORD_RE.test(name) ||
     ADULT_MARKER_RE.test(name)
   );
+}
+
+export function parseHiddenKeywords(raw: string): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const parts = raw.split(',');
+  for (let i = 0; i < parts.length; i++) {
+    const clean = parts[i].trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+export function matchesHiddenKeyword(
+  keywords: string[],
+  name: string,
+  group: string
+): boolean {
+  if (keywords.length === 0) return false;
+  const gLower = group.toLowerCase();
+  const nLower = name.toLowerCase();
+  for (let i = 0; i < keywords.length; i++) {
+    const kw = keywords[i];
+    if (gLower.includes(kw) || nLower.includes(kw)) return true;
+  }
+  return false;
 }
