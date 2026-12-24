@@ -101,6 +101,7 @@ function HostApp() {
 
   const [toast, setToast] = useState<string | null>(null);
   const videoControlRef = useRef<VideoStageHandle | null>(null);
+  const pendingSeekRef = useRef<{ itemId: string; seconds: number } | null>(null);
   const [playbackStats, setPlaybackStats] = useState<PlaybackStats | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -702,6 +703,9 @@ function HostApp() {
               pool.find((m) => m.id === cmd.itemId) ||
               visibleMovies.find((m) => m.id === cmd.itemId);
             if (target) {
+              if (cmd.startTimeSec && cmd.startTimeSec > 2) {
+                pendingSeekRef.current = { itemId: target.id, seconds: cmd.startTimeSec };
+              }
               handlePlayVod(target, pool.length > 0 ? pool : visibleMovies, 'movies');
             }
           }
@@ -712,6 +716,9 @@ function HostApp() {
           const eps = episodeCache.get(cmd.seriesId) || sr?.episodes || [];
           const ep = eps.find((e) => e.id === cmd.episodeId);
           if (ep) {
+            if (cmd.startTimeSec && cmd.startTimeSec > 2) {
+              pendingSeekRef.current = { itemId: ep.id, seconds: cmd.startTimeSec };
+            }
             handlePlayVod(ep, eps, 'series');
           }
           break;
@@ -752,6 +759,9 @@ function HostApp() {
     hiddenGroupSet,
     recents,
     onExecuteCommand: handleRemoteCommand,
+    onStopHostPlayback: () => {
+      setActiveItem(null);
+    },
     onNotify: showToast,
   });
 
@@ -860,6 +870,7 @@ function HostApp() {
               onLoadTestStreams={() => void handleLoadTestStreams()}
               onUpdateSettings={handleUpdateSettings}
               controlRef={videoControlRef}
+              pendingSeekRef={pendingSeekRef}
               onStatsChange={setPlaybackStats}
             />
             {sidebarOpen && !theaterMode && (
@@ -958,6 +969,7 @@ function HostApp() {
           code={remote.code}
           expiresAt={remote.expiresAt}
           requireApproval={settings.remoteRequireApproval}
+          allowWatchOnPhone={settings.remoteAllowWatchOnPhone}
           relayUrl={remote.relayUrl}
           phase={remote.phase}
           transport={remote.transport}
@@ -967,6 +979,9 @@ function HostApp() {
           onClose={() => remote.setSheetOpen(false)}
           onRotateCode={remote.rotateCode}
           onToggleApproval={(next) => handleUpdateSettings({ remoteRequireApproval: next })}
+          onToggleAllowWatchOnPhone={(next) =>
+            handleUpdateSettings({ remoteAllowWatchOnPhone: next })
+          }
           onApproveRequest={remote.approveRequest}
           onDenyRequest={remote.denyRequest}
           onDisconnectAll={remote.disconnectAll}

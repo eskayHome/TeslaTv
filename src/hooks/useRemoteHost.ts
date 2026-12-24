@@ -60,6 +60,7 @@ export interface UseRemoteHostOptions {
   hiddenGroupSet: Set<string>;
   recents: string[];
   onExecuteCommand: (cmd: RemoteCommand, episodeCache: Map<string, Channel[]>) => void;
+  onStopHostPlayback: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -164,6 +165,7 @@ export function useRemoteHost(options: UseRemoteHostOptions) {
       },
       activeGroupFilter: o.selectedCategory,
       disableLogos: o.settings.disableLogos,
+      allowWatchOnPhone: o.settings.remoteAllowWatchOnPhone,
       updatedAt: Date.now(),
     };
   }, []);
@@ -543,6 +545,96 @@ export function useRemoteHost(options: UseRemoteHostOptions) {
             });
           }
         })();
+        return;
+      }
+
+      if (msg.type === 'stream:request') {
+        if (!o.settings.remoteAllowWatchOnPhone) {
+          sendTo(connKey, {
+            type: 'stream:denied',
+            requestId: msg.requestId,
+            message: 'Watch on Phone is turned off. Enable it in the Remote menu on the player screen.',
+          });
+          return;
+        }
+
+        let target: Channel | undefined;
+        if (o.activeItem && o.activeItem.id === msg.itemId) {
+          target = o.activeItem;
+        }
+        if (!target && msg.kind === 'live') {
+          target = o.visibleLiveChannels.find((c) => c.id === msg.itemId);
+        }
+        if (!target && msg.kind === 'movie') {
+          target = o.visibleMovies.find((m) => m.id === msg.itemId);
+        }
+        if (!target && msg.seriesId) {
+          const cached = episodeCacheRef.current.get(msg.seriesId);
+          target = cached?.find((e) => e.id === msg.itemId);
+          if (!target) {
+            const sr = o.visibleSeries.find((s) => s.id === msg.seriesId);
+            target = sr?.episodes?.find((e) => e.id === msg.itemId);
+          }
+        }
+        if (!target) {
+          // Fallback scan across cached series episodes
+          for (const eps of episodeCacheRef.current.values()) {
+            const found = eps.find((e) => e.id === msg.itemId);
+            if (found) {
+              target = found;
+              break;
+            }
+          }
+        }
+
+        if (!target || !target.url) {
+          sendTo(connKey, {
+            type: 'stream:denied',
+            requestId: msg.requestId,
+            message: 'Could not locate that stream on the player.',
+          });
+          return;
+        }
+
+        const isCurrentVod =
+          o.activeItem?.id === target.id &&
+          (target.kind === 'movie' || target.kind === 'series') &&
+          o.playbackStats &&
+          !o.playbackStats.isLive &&
+          o.playbackStats.currentTime > 3;
+
+        const startTimeSec = isCurrentVod && o.playbackStats ? Math.floor(o.playbackStats.currentTime) : 0;
+
+        if (msg.stopHost !== false && o.activeItem) {
+          o.onStopHostPlayback();
+        }
+
+        const corsProxyUrl =
+          o.activeSource?.useCorsProxy && o.settings.corsProxyUrl.trim()
+            ? o.settings.corsProxyUrl.trim()
+            : undefined;
+
+        sendTo(connKey, {
+          type: 'stream:grant',
+          requestId: msg.requestId,
+          stream: {
+            itemId: target.id,
+            seriesId: msg.seriesId || target.seriesId,
+            kind: target.kind || msg.kind,
+            num: target.num,
+            name: target.name,
+            group: target.group,
+            logo: o.settings.disableLogos ? undefined : target.logo,
+            url: target.url,
+            isHls: target.isHls,
+            isTs: target.isTs,
+            corsProxyUrl,
+            convertTsToM3u8: o.settings.convertTsToM3u8,
+            startTimeSec,
+            disableLogos: o.settings.disableLogos,
+          },
+        });
+        o.onNotify?.(`Playing "${target.name}" on ${authed.deviceLabel}`);
       }
     },
     [buildSnapshot, findAuthorizedByToken, sendTo, syncConnectedList, syncPendingList]
@@ -624,6 +716,7 @@ export function useRemoteHost(options: UseRemoteHostOptions) {
     options.settings.muted,
     options.settings.volume,
     options.settings.disableLogos,
+    options.settings.remoteAllowWatchOnPhone,
     options.theaterMode,
     options.favoriteSet,
     options.visibleLiveChannels.length,
@@ -631,6 +724,19 @@ export function useRemoteHost(options: UseRemoteHostOptions) {
     options.visibleSeries.length,
     broadcastSnapshot,
   ]);
+
+  // Immediately revoke any active phone stream when Watch on Phone is toggled off
+  const prevAllowWatchRef = useRef(options.settings.remoteAllowWatchOnPhone);
+  useEffect(() => {
+    const prev = prevAllowWatchRef.current;
+    prevAllowWatchRef.current = options.settings.remoteAllowWatchOnPhone;
+    if (prev && !options.settings.remoteAllowWatchOnPhone && authorizedRef.current.size > 0) {
+      transportRef.current?.broadcast({
+        type: 'stream:revoked',
+        reason: 'Watch on Phone was turned off on the player screen.',
+      });
+    }
+  }, [options.settings.remoteAllowWatchOnPhone]);
 
   // Gentle 1s tick broadcast for VOD seek position while a phone is connected
   useEffect(() => {

@@ -95,6 +95,7 @@ export interface PlayerSettings {
   favoriteGroups: string[];
   remoteRequireApproval: boolean;
   remoteRelayUrl: string;
+  remoteAllowWatchOnPhone: boolean;
 }
 
 export interface GroupSummary {

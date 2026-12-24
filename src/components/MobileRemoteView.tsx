@@ -26,12 +26,14 @@ import {
   ChevronUp,
   AlertCircle,
   Loader2,
+  Smartphone,
 } from 'lucide-react';
 import { MediaKind } from '../types/iptv';
 import {
   ActiveTransport,
   ClientToHostMessage,
   HostToClientMessage,
+  PhoneStreamGrant,
   RemoteCatalogItem,
   RemoteCatalogScope,
   RemoteCommand,
@@ -49,6 +51,7 @@ import {
   saveRemoteClientPrefs,
 } from '../lib/remoteTransport';
 import { ChannelLogo } from './ChannelLogo';
+import { MobilePhonePlayer } from './MobilePhonePlayer';
 
 interface MobileRemoteViewProps {
   initialCode: string;
@@ -97,6 +100,9 @@ export function MobileRemoteView({
 
   const [snapshot, setSnapshot] = useState<RemotePlaybackSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<RemoteTab>('remote');
+  const [phoneStream, setPhoneStream] = useState<PhoneStreamGrant | null>(null);
+  const [requestingStream, setRequestingStream] = useState(false);
+  const streamReqIdRef = useRef('');
 
   // Local optimistic volume scrubber state
   const [draggingSeek, setDraggingSeek] = useState<number | null>(null);
@@ -401,6 +407,22 @@ export function MobileRemoteView({
             });
             return;
           }
+          if (msg.type === 'stream:grant' && msg.requestId === streamReqIdRef.current) {
+            setRequestingStream(false);
+            setPhoneStream(msg.stream);
+            return;
+          }
+          if (msg.type === 'stream:denied' && msg.requestId === streamReqIdRef.current) {
+            setRequestingStream(false);
+            showToast(msg.message);
+            return;
+          }
+          if (msg.type === 'stream:revoked') {
+            setRequestingStream(false);
+            setPhoneStream(null);
+            showToast(msg.reason);
+            return;
+          }
           if (msg.type === 'host:bye') {
             manualDisconnectRef.current = true;
             sessionTokenRef.current = null;
@@ -412,6 +434,8 @@ export function MobileRemoteView({
             setStatus('idle');
             setSnapshot(null);
             setSelectedSeries(null);
+            setPhoneStream(null);
+            setRequestingStream(false);
             setErrorMsg(
               msg.reason === 'rotated'
                 ? 'Security code was rotated on the browser. Enter the new code to reconnect.'
@@ -823,6 +847,46 @@ export function MobileRemoteView({
                 )}
               </div>
 
+              {/* Opt-in Watch on Phone CTA */}
+              {snapshot?.itemId && (
+                <div className="mt-4">
+                  {snapshot.allowWatchOnPhone ? (
+                    <button
+                      type="button"
+                      disabled={requestingStream}
+                      onClick={() => {
+                        const token = sessionTokenRef.current;
+                        if (!token || !snapshot.itemId) return;
+                        tapHaptic();
+                        const reqId = generateToken(5);
+                        streamReqIdRef.current = reqId;
+                        setRequestingStream(true);
+                        sendMessage({
+                          type: 'stream:request',
+                          sessionToken: token,
+                          requestId: reqId,
+                          kind: snapshot.mediaKind === 'none' ? 'live' : snapshot.mediaKind,
+                          itemId: snapshot.itemId,
+                          stopHost: true,
+                        });
+                      }}
+                      className="w-full h-12 rounded-2xl bg-[#1a1d25] hover:bg-[#232732] border border-[#e31937]/60 text-sm font-semibold text-white inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-60"
+                    >
+                      {requestingStream ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-[#e31937]" />
+                      ) : (
+                        <Smartphone className="h-4 w-4 text-[#e31937]" />
+                      )}
+                      {requestingStream ? 'Starting on phone…' : 'Watch on Phone'}
+                    </button>
+                  ) : (
+                    <div className="text-[11px] text-[#7f8796] text-center py-1">
+                      Enable <span className="text-[#c7ccd4] font-medium">Allow Watch on Phone</span> in the player&apos;s Remote menu to stream here.
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* VOD Seek Scrubber */}
               {isVod && snapshot && (
                 <div className="mt-5 pt-4 border-t border-[#1e222b] space-y-2.5">
@@ -1152,6 +1216,32 @@ export function MobileRemoteView({
                           </div>
                         </div>
                       </button>
+                      {snapshot?.allowWatchOnPhone && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const token = sessionTokenRef.current;
+                            if (!token) return;
+                            tapHaptic();
+                            const reqId = generateToken(5);
+                            streamReqIdRef.current = reqId;
+                            setRequestingStream(true);
+                            sendMessage({
+                              type: 'stream:request',
+                              sessionToken: token,
+                              requestId: reqId,
+                              kind: 'live',
+                              itemId: ch.id,
+                              stopHost: true,
+                            });
+                          }}
+                          aria-label={`Watch ${ch.name} on phone`}
+                          title="Watch on Phone"
+                          className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-[#c7ccd4] active:bg-[#1a1e26] cursor-pointer shrink-0"
+                        >
+                          <Smartphone className="h-4 w-4 text-[#e31937]" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleToggleItemFav(ch.id)}
@@ -1298,16 +1388,43 @@ export function MobileRemoteView({
                         </div>
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleItemFav(mv.id)}
-                      className={`h-10 border-t border-[#1c2028] flex items-center justify-center gap-1.5 text-xs cursor-pointer ${
-                        mv.isFavorite ? 'text-[#fbbf24]' : 'text-[#8e95a3]'
-                      }`}
-                    >
-                      <Star className="h-3.5 w-3.5" fill={mv.isFavorite ? 'currentColor' : 'none'} />
-                      <span>{mv.isFavorite ? 'Saved' : 'Favorite'}</span>
-                    </button>
+                    <div className="border-t border-[#1c2028] flex items-center divide-x divide-[#1c2028]">
+                      {snapshot?.allowWatchOnPhone && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const token = sessionTokenRef.current;
+                            if (!token) return;
+                            tapHaptic();
+                            const reqId = generateToken(5);
+                            streamReqIdRef.current = reqId;
+                            setRequestingStream(true);
+                            sendMessage({
+                              type: 'stream:request',
+                              sessionToken: token,
+                              requestId: reqId,
+                              kind: 'movie',
+                              itemId: mv.id,
+                              stopHost: true,
+                            });
+                          }}
+                          className="flex-1 h-10 flex items-center justify-center gap-1.5 text-xs font-medium text-[#fecdd3] cursor-pointer active:bg-[#1a1e26]"
+                        >
+                          <Smartphone className="h-3.5 w-3.5 text-[#e31937]" />
+                          <span>Phone</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleToggleItemFav(mv.id)}
+                        className={`flex-1 h-10 flex items-center justify-center gap-1.5 text-xs cursor-pointer ${
+                          mv.isFavorite ? 'text-[#fbbf24]' : 'text-[#8e95a3]'
+                        }`}
+                      >
+                        <Star className="h-3.5 w-3.5" fill={mv.isFavorite ? 'currentColor' : 'none'} />
+                        <span>{mv.isFavorite ? 'Saved' : 'Fav'}</span>
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1628,40 +1745,99 @@ export function MobileRemoteView({
                         (ep.season || 1) === selectedSeries.activeSeason
                     )
                     .map((ep) => (
-                      <button
+                      <div
                         key={ep.id}
-                        type="button"
-                        onClick={() => {
-                          sendCommand({
-                            type: 'episode:play',
-                            seriesId: selectedSeries.id,
-                            episodeId: ep.id,
-                          });
-                          showToast(`Playing ${ep.name}`);
-                          setSelectedSeries(null);
-                          setActiveTab('remote');
-                        }}
-                        className="w-full min-h-[60px] px-4 py-2.5 flex items-center gap-3 text-left active:bg-[#1a1e26] cursor-pointer"
+                        className="w-full min-h-[60px] px-4 py-2 flex items-center gap-2"
                       >
-                        <span className="font-mono text-xs tabular-nums text-[#8e95a3] w-8 shrink-0">
-                          E{ep.episodeNum || ep.num}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium text-white truncate">{ep.name}</div>
-                          {ep.durationSec && ep.durationSec > 0 && (
-                            <div className="text-[11px] font-mono text-[#8e95a3]">
-                              {Math.round(ep.durationSec / 60)} min
-                            </div>
-                          )}
-                        </div>
-                        <Play className="h-4 w-4 text-[#e31937] shrink-0" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sendCommand({
+                              type: 'episode:play',
+                              seriesId: selectedSeries.id,
+                              episodeId: ep.id,
+                            });
+                            showToast(`Playing ${ep.name}`);
+                            setSelectedSeries(null);
+                            setActiveTab('remote');
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-3 text-left py-1 active:bg-[#1a1e26] rounded-lg cursor-pointer"
+                        >
+                          <span className="font-mono text-xs tabular-nums text-[#8e95a3] w-8 shrink-0">
+                            E{ep.episodeNum || ep.num}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-medium text-white truncate">{ep.name}</div>
+                            {ep.durationSec && ep.durationSec > 0 && (
+                              <div className="text-[11px] font-mono text-[#8e95a3]">
+                                {Math.round(ep.durationSec / 60)} min
+                              </div>
+                            )}
+                          </div>
+                          <Play className="h-4 w-4 text-[#e31937] shrink-0" />
+                        </button>
+                        {snapshot?.allowWatchOnPhone && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const token = sessionTokenRef.current;
+                              if (!token) return;
+                              tapHaptic();
+                              const reqId = generateToken(5);
+                              streamReqIdRef.current = reqId;
+                              setRequestingStream(true);
+                              sendMessage({
+                                type: 'stream:request',
+                                sessionToken: token,
+                                requestId: reqId,
+                                kind: 'series',
+                                itemId: ep.id,
+                                seriesId: selectedSeries.id,
+                                stopHost: true,
+                              });
+                              setSelectedSeries(null);
+                            }}
+                            aria-label={`Watch ${ep.name} on phone`}
+                            className="min-h-[44px] min-w-[44px] rounded-xl bg-[#181b21] border border-[#2a2f3a] flex items-center justify-center text-[#e31937] shrink-0 cursor-pointer"
+                          >
+                            <Smartphone className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                     ))}
                 </div>
               </>
             )}
           </div>
         </div>
+      )}
+
+      {/* Fullscreen Watch on Phone Video Player */}
+      {phoneStream && (
+        <MobilePhonePlayer
+          stream={phoneStream}
+          onSendToCar={(currentTimeSec) => {
+            if (phoneStream.kind === 'series' && phoneStream.seriesId) {
+              sendCommand({
+                type: 'episode:play',
+                seriesId: phoneStream.seriesId,
+                episodeId: phoneStream.itemId,
+                startTimeSec: currentTimeSec,
+              });
+            } else {
+              sendCommand({
+                type: 'item:play',
+                kind: phoneStream.kind,
+                itemId: phoneStream.itemId,
+                startTimeSec: currentTimeSec,
+              });
+            }
+            setPhoneStream(null);
+            setActiveTab('remote');
+            showToast('Sent back to car screen');
+          }}
+          onClose={() => setPhoneStream(null)}
+        />
       )}
 
       {/* Subtle Toast */}

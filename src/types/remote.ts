@@ -62,6 +62,7 @@ export interface RemotePlaybackSnapshot {
   };
   activeGroupFilter: string;
   disableLogos: boolean;
+  allowWatchOnPhone: boolean;
   updatedAt: number;
 }
 
@@ -120,12 +121,14 @@ export type RemoteCommand =
       group?: string;
       scope?: RemoteCatalogScope;
       search?: string;
+      startTimeSec?: number;
     }
   | {
       commandId: string;
       type: 'episode:play';
       seriesId: string;
       episodeId: string;
+      startTimeSec?: number;
     }
   | {
       commandId: string;
@@ -178,6 +181,15 @@ export type ClientToHostMessage =
       sessionToken: string;
       requestId: string;
       seriesId: string;
+    }
+  | {
+      type: 'stream:request';
+      sessionToken: string;
+      requestId: string;
+      kind: MediaKind;
+      itemId: string;
+      seriesId?: string;
+      stopHost?: boolean;
     }
   | {
       type: 'pair:bye';
@@ -239,4 +251,35 @@ export type HostToClientMessage =
   | {
       type: 'host:bye';
       reason: 'closed' | 'disconnected' | 'rotated';
+    }
+  | {
+      type: 'stream:grant';
+      requestId: string;
+      stream: PhoneStreamGrant;
+    }
+  | {
+      type: 'stream:denied';
+      requestId: string;
+      message: string;
+    }
+  | {
+      type: 'stream:revoked';
+      reason: string;
     };
+
+export interface PhoneStreamGrant {
+  itemId: string;
+  seriesId?: string;
+  kind: MediaKind;
+  num: number;
+  name: string;
+  group: string;
+  logo?: string;
+  url: string;
+  isHls: boolean;
+  isTs: boolean;
+  corsProxyUrl?: string;
+  convertTsToM3u8: boolean;
+  startTimeSec: number;
+  disableLogos: boolean;
+}

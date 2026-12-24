@@ -57,6 +57,7 @@ interface VideoStageProps {
   onLoadTestStreams: () => void;
   onUpdateSettings: (patch: Partial<PlayerSettings>) => void;
   controlRef?: MutableRefObject<VideoStageHandle | null>;
+  pendingSeekRef?: MutableRefObject<{ itemId: string; seconds: number } | null>;
   onStatsChange?: (stats: PlaybackStats) => void;
 }
 
@@ -136,6 +137,7 @@ export function VideoStage({
   onLoadTestStreams,
   onUpdateSettings,
   controlRef,
+  pendingSeekRef,
   onStatsChange,
 }: VideoStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -525,6 +527,19 @@ export function VideoStage({
 
     const onLoadedMetadata = () => {
       const isVodItem = channel.kind === 'movie' || channel.kind === 'series';
+      if (pendingSeekRef?.current && pendingSeekRef.current.itemId === channel.id) {
+        const targetSec = pendingSeekRef.current.seconds;
+        pendingSeekRef.current = null;
+        resumedIdRef.current = channel.id;
+        if (targetSec > 2 && Number.isFinite(video.duration) && targetSec < video.duration * 0.98) {
+          try {
+            video.currentTime = targetSec;
+          } catch {
+            // Ignore seek failure before buffer ready
+          }
+          return;
+        }
+      }
       if (isVodItem && resumedIdRef.current !== channel.id && Number.isFinite(video.duration) && video.duration > 30) {
         resumedIdRef.current = channel.id;
         const saved = loadResumePosition(channel.id);

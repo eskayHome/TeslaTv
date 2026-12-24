@@ -22,6 +22,7 @@ interface RemotePairingSheetProps {
   code: string;
   expiresAt: number;
   requireApproval: boolean;
+  allowWatchOnPhone: boolean;
   relayUrl: string;
   phase: 'idle' | 'connecting-relay' | 'connecting-p2p' | 'ready' | 'error';
   transport: ActiveTransport | null;
@@ -31,6 +32,7 @@ interface RemotePairingSheetProps {
   onClose: () => void;
   onRotateCode: () => void;
   onToggleApproval: (next: boolean) => void;
+  onToggleAllowWatchOnPhone: (next: boolean) => void;
   onApproveRequest: (requestId: string) => void;
   onDenyRequest: (requestId: string) => void;
   onDisconnectAll: () => void;
@@ -49,6 +51,7 @@ export function RemotePairingSheet({
   code,
   expiresAt,
   requireApproval,
+  allowWatchOnPhone,
   relayUrl,
   phase,
   transport,
@@ -58,6 +61,7 @@ export function RemotePairingSheet({
   onClose,
   onRotateCode,
   onToggleApproval,
+  onToggleAllowWatchOnPhone,
   onApproveRequest,
   onDenyRequest,
   onDisconnectAll,
@@ -310,6 +314,36 @@ export function RemotePairingSheet({
               <span
                 className={`h-6 w-6 rounded-full bg-white transition-transform duration-150 ${
                   requireApproval ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </span>
+          </button>
+
+          {/* Opt-in Watch on Phone toggle */}
+          <button
+            type="button"
+            onClick={() => onToggleAllowWatchOnPhone(!allowWatchOnPhone)}
+            role="switch"
+            aria-checked={allowWatchOnPhone}
+            className="w-full p-4 rounded-xl bg-[#0d0f13] border border-[#20242d] hover:border-[#303645] flex items-center justify-between gap-4 text-left cursor-pointer"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <Smartphone className="h-5 w-5 text-[#e31937] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-white">Allow Watch on Phone</div>
+                <div className="text-xs text-[#8e95a3] mt-0.5">
+                  Lets an approved passenger phone play the active stream directly (auto-pauses this screen). Pair the phone via Bluetooth for car audio.
+                </div>
+              </div>
+            </div>
+            <span
+              className={`h-7 w-12 shrink-0 rounded-full p-0.5 transition-colors duration-150 flex items-center ${
+                allowWatchOnPhone ? 'bg-[#e31937]' : 'bg-[#2a2f3a]'
+              }`}
+            >
+              <span
+                className={`h-6 w-6 rounded-full bg-white transition-transform duration-150 ${
+                  allowWatchOnPhone ? 'translate-x-5' : 'translate-x-0'
                 }`}
               />
             </span>

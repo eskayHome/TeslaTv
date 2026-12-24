@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   favoriteGroups: [],
   remoteRequireApproval: true,
   remoteRelayUrl: '',
+  remoteAllowWatchOnPhone: false,
 };
 
 export interface ProfileSpec {
