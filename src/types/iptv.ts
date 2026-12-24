@@ -1,4 +1,5 @@
 export type SourceType = 'm3u-file' | 'm3u-url' | 'm3u-text' | 'xtream' | 'test-streams';
+export type MediaKind = 'live' | 'movie' | 'series';
 
 export interface Channel {
   id: string;
@@ -11,6 +12,31 @@ export interface Channel {
   tvgId?: string;
   isHls: boolean;
   isTs: boolean;
+  kind?: MediaKind;
+  containerExt?: string;
+  rating?: string;
+  year?: string;
+  plot?: string;
+  durationSec?: number;
+  seriesId?: string;
+  season?: number;
+  episodeNum?: number;
+}
+
+export interface SeriesItem {
+  id: string;
+  sourceId: string;
+  seriesId: string;
+  name: string;
+  group: string;
+  cover?: string;
+  plot?: string;
+  rating?: string;
+  releaseDate?: string;
+  cast?: string;
+  genre?: string;
+  /** Pre-populated episodes for M3U playlists; loaded on demand for Xtream. */
+  episodes?: Channel[];
 }
 
 export interface XtreamAccountInfo {
@@ -27,6 +53,8 @@ export interface PlaylistSource {
   type: SourceType;
   channelCount: number;
   groupCount: number;
+  movieCount?: number;
+  seriesCount?: number;
   updatedAt: number;
   /** Original remote URL for m3u-url sources (used for refresh). */
   url?: string;
@@ -45,7 +73,7 @@ export type BufferProfile = 'intel-smooth' | 'fast-zap' | 'stability-max';
 export type ResolutionCap = 'auto' | '480' | '720' | '1080';
 export type DecoderMode = 'hlsjs' | 'native';
 export type AspectMode = 'contain' | 'cover';
-export type AppView = 'live' | 'sources' | 'tuning';
+export type AppView = 'live' | 'movies' | 'series' | 'sources' | 'tuning';
 
 export interface PlayerSettings {
   bufferProfile: BufferProfile;
@@ -75,6 +103,8 @@ export interface PlaybackStats {
   errorMessage: string | null;
   reconnectAttempt: number;
   isLive: boolean;
+  currentTime: number;
+  duration: number;
   levels: Array<{ index: number; height: number; bitrate: number }>;
   activeLevel: number;
   autoLevel: boolean;

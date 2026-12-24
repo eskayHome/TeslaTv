@@ -18,13 +18,17 @@ import {
   PlayCircle,
   AlertTriangle,
   SlidersHorizontal,
+  ArrowLeft,
+  RotateCcw,
 } from 'lucide-react';
 import { Channel, PlaybackStats, PlayerSettings } from '../types/iptv';
 import {
   BUFFER_PROFILES,
   applyCorsProxy,
   isMixedContentUrl,
+  loadResumePosition,
   rewriteTsToM3u8,
+  saveResumePosition,
 } from '../lib/settings';
 import idleStageImg from '../assets/images/player_idle_stage_1798123846435.jpg';
 
@@ -40,6 +44,7 @@ interface VideoStageProps {
   onToggleFavorite: () => void;
   onToggleSidebar: () => void;
   onToggleTheater: () => void;
+  onBackToMain: () => void;
   onOpenSources: () => void;
   onLoadTestStreams: () => void;
   onUpdateSettings: (patch: Partial<PlayerSettings>) => void;
@@ -57,10 +62,24 @@ const INITIAL_STATS: PlaybackStats = {
   errorMessage: null,
   reconnectAttempt: 0,
   isLive: true,
+  currentTime: 0,
+  duration: 0,
   levels: [],
   activeLevel: -1,
   autoLevel: true,
 };
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 function getBufferedAhead(video: HTMLVideoElement): number {
   try {
@@ -102,6 +121,7 @@ export function VideoStage({
   onToggleFavorite,
   onToggleSidebar,
   onToggleTheater,
+  onBackToMain,
   onOpenSources,
   onLoadTestStreams,
   onUpdateSettings,
@@ -119,6 +139,8 @@ export function VideoStage({
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const hideTimerRef = useRef<number | null>(null);
+  const resumedIdRef = useRef<string | null>(null);
+  const lastSavedSecRef = useRef<number>(0);
 
   const clearTimers = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -379,17 +401,41 @@ export function VideoStage({
       setStats((prev) => ({ ...prev, state: 'error', errorMessage: msg }));
     };
 
+    const onLoadedMetadata = () => {
+      const isVodItem = channel.kind === 'movie' || channel.kind === 'series';
+      if (isVodItem && resumedIdRef.current !== channel.id && Number.isFinite(video.duration) && video.duration > 30) {
+        resumedIdRef.current = channel.id;
+        const saved = loadResumePosition(channel.id);
+        if (saved > 10 && saved < video.duration * 0.95) {
+          try {
+            video.currentTime = saved;
+          } catch {
+            // Ignore seek failure before buffer ready
+          }
+        }
+      }
+    };
+
     video.addEventListener('playing', onPlaying);
     video.addEventListener('pause', onPause);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('error', onError);
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
 
     // Gentle 1s telemetry poll (zero overhead on Intel Atom)
     const statsInterval = window.setInterval(() => {
       const hls = hlsRef.current;
       const bufSec = getBufferedAhead(video);
       const bwMbps = hls && hls.bandwidthEstimate ? hls.bandwidthEstimate / 1_000_000 : 0;
-      const isLive = !Number.isFinite(video.duration) || video.duration === 0;
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      const ct = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const isLive = dur === 0 && channel.kind !== 'movie' && channel.kind !== 'series';
+
+      if (!isLive && dur > 0 && Math.abs(ct - lastSavedSecRef.current) >= 5) {
+        lastSavedSecRef.current = ct;
+        saveResumePosition(channel.id, ct, dur);
+      }
+
       setStats((prev) => ({
         ...prev,
         width: video.videoWidth || prev.width,
@@ -398,6 +444,8 @@ export function VideoStage({
         bandwidthMbps: bwMbps,
         droppedFrames: getDroppedFrames(video),
         isLive,
+        currentTime: ct,
+        duration: dur,
       }));
     }, 1000);
 
@@ -408,6 +456,7 @@ export function VideoStage({
       video.removeEventListener('pause', onPause);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('error', onError);
+      video.removeEventListener('loadedmetadata', onLoadedMetadata);
       destroyHls();
     };
   }, [
@@ -511,6 +560,15 @@ export function VideoStage({
     setQualityMenuOpen(false);
   }, []);
 
+  const handleBackClick = useCallback(() => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      if (theaterMode) onBackToMain();
+      return;
+    }
+    onBackToMain();
+  }, [theaterMode, onBackToMain]);
+
   const isPlaying = stats.state === 'playing';
   const showVideoElement = Boolean(channel);
 
@@ -576,9 +634,27 @@ export function VideoStage({
           </div>
         )}
 
+        {/* Clear Back button in Theater / Fullscreen mode */}
+        {(theaterMode || isFullscreen) && (
+          <button
+            type="button"
+            onClick={handleBackClick}
+            className={`absolute top-4 left-4 z-20 h-11 px-4 rounded-lg bg-[#0b0d11]/90 hover:bg-[#1a1e26] border border-[#2a2f3a] text-sm font-medium text-white inline-flex items-center gap-2 cursor-pointer transition-opacity duration-150 ${
+              controlsVisible || !channel ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back
+          </button>
+        )}
+
         {/* Minimal Loading / Buffering / Reconnecting Overlay */}
         {channel && (stats.state === 'loading' || stats.state === 'buffering' || stats.state === 'reconnecting') && (
-          <div className="pointer-events-none absolute top-4 left-4 bg-[#0b0d11]/90 border border-[#2a2f3a] rounded-lg px-3.5 py-2 flex items-center gap-2.5 text-sm text-[#f4f5f7]">
+          <div
+            className={`pointer-events-none absolute left-4 bg-[#0b0d11]/90 border border-[#2a2f3a] rounded-lg px-3.5 py-2 flex items-center gap-2.5 text-sm text-[#f4f5f7] ${
+              theaterMode || isFullscreen ? 'top-18' : 'top-4'
+            }`}
+          >
             <span className="h-2.5 w-2.5 rounded-full border-2 border-[#e31937] border-t-transparent animate-spin" />
             <span>
               {stats.state === 'reconnecting'
@@ -630,9 +706,50 @@ export function VideoStage({
           controlsVisible || !channel ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
+        {/* VOD Seek Bar (Movies & TV Episodes) */}
+        {channel && !stats.isLive && stats.duration > 0 && (
+          <div className="mb-2.5 flex items-center gap-3">
+            <span className="font-mono text-[11px] tabular-nums text-[#c7ccd4] w-12 text-right shrink-0">
+              {formatTime(stats.currentTime)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={stats.duration}
+              step={1}
+              value={Math.min(stats.currentTime, stats.duration)}
+              onChange={(e) => {
+                const target = Number(e.target.value);
+                const v = videoRef.current;
+                if (v) {
+                  v.currentTime = target;
+                  setStats((prev) => ({ ...prev, currentTime: target }));
+                }
+              }}
+              aria-label="Seek timeline"
+              className="cabin-slider flex-1"
+            />
+            <span className="font-mono text-[11px] tabular-nums text-[#8e95a3] w-12 shrink-0">
+              {formatTime(stats.duration)}
+            </span>
+          </div>
+        )}
+
         <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
-          {/* Left: Transport Buttons (52px/48px touch-safe targets) */}
+          {/* Left: Back & Transport Buttons (touch-safe targets) */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {(channel || theaterMode || isFullscreen) && (
+              <button
+                type="button"
+                onClick={handleBackClick}
+                aria-label={theaterMode || isFullscreen ? 'Exit fullscreen' : 'Back to main screen'}
+                title={theaterMode || isFullscreen ? 'Exit fullscreen' : 'Back to main screen'}
+                className="h-11 px-3 rounded-lg bg-[#181b21] hover:bg-[#232730] border border-[#2a2f3a] text-[#f4f5f7] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-100 whitespace-nowrap"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onPrevChannel}
@@ -642,6 +759,21 @@ export function VideoStage({
             >
               <SkipBack className="h-4 w-4" />
             </button>
+            {channel && !stats.isLive && stats.duration > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const v = videoRef.current;
+                  if (v) v.currentTime = Math.max(0, v.currentTime - 10);
+                }}
+                aria-label="Back 10 seconds"
+                title="Back 10 seconds"
+                className="h-11 px-2 rounded-lg bg-[#161920] hover:bg-[#21252f] text-[#f4f5f7] text-[11px] font-mono tabular-nums inline-flex items-center gap-0.5 cursor-pointer transition-colors duration-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                10
+              </button>
+            )}
             <button
               type="button"
               onClick={togglePlayPause}
@@ -651,6 +783,23 @@ export function VideoStage({
             >
               {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 ml-0.5" />}
             </button>
+            {channel && !stats.isLive && stats.duration > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const v = videoRef.current;
+                  if (v && Number.isFinite(v.duration)) {
+                    v.currentTime = Math.min(v.duration, v.currentTime + 10);
+                  }
+                }}
+                aria-label="Forward 10 seconds"
+                title="Forward 10 seconds"
+                className="h-11 px-2 rounded-lg bg-[#161920] hover:bg-[#21252f] text-[#f4f5f7] text-[11px] font-mono tabular-nums inline-flex items-center gap-0.5 cursor-pointer transition-colors duration-100"
+              >
+                10
+                <RotateCw className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onNextChannel}

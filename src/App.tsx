@@ -5,11 +5,14 @@ import {
   Channel,
   PlayerSettings,
   PlaylistSource,
+  SeriesItem,
 } from './types/iptv';
 import {
   getAllSources,
   getChannelsForSource,
-  saveSourceWithChannels,
+  getMoviesForSource,
+  getSeriesForSource,
+  saveSourceLibrary,
   deleteSource as deleteSourceDb,
 } from './lib/db';
 import {
@@ -29,6 +32,7 @@ import { buildPublicTestStreams, parseM3uPlaylist } from './lib/m3uParser';
 import { fetchXtreamPlaylist } from './lib/xtreamClient';
 import { VideoStage } from './components/VideoStage';
 import { ChannelSidebar, SidebarScope } from './components/ChannelSidebar';
+import { MoviesCatalogView, SeriesCatalogView } from './components/MediaCatalogView';
 import { SourcesView } from './components/SourcesView';
 import { TuningView } from './components/TuningView';
 
@@ -37,10 +41,19 @@ export default function App() {
   const [settings, setSettings] = useState<PlayerSettings>(() => loadSettings());
   const [sources, setSources] = useState<PlaylistSource[]>([]);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
+
   const [channels, setChannels] = useState<Channel[]>([]);
+  const [movies, setMovies] = useState<Channel[]>([]);
+  const [seriesList, setSeriesList] = useState<SeriesItem[]>([]);
   const [loadingChannels, setLoadingChannels] = useState(true);
 
-  const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
+  /** Currently playing item (can be Live TV channel, Movie, or Series Episode). */
+  const [activeItem, setActiveItem] = useState<Channel | null>(null);
+  /** Queue used by Prev / Next buttons when watching a Movie or Series Episode. */
+  const [activeVodQueue, setActiveVodQueue] = useState<Channel[]>([]);
+  /** Where the Back button returns to after stopping a Movie or Series Episode. */
+  const [returnView, setReturnView] = useState<AppView>('live');
+
   const [favorites, setFavorites] = useState<string[]>(() => loadFavorites());
   const [recents, setRecents] = useState<string[]>(() => loadRecents());
 
@@ -62,6 +75,15 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  const loadSourceData = useCallback(async (sourceId: string) => {
+    const [liveList, movieList, seriesData] = await Promise.all([
+      getChannelsForSource(sourceId),
+      getMoviesForSource(sourceId),
+      getSeriesForSource(sourceId),
+    ]);
+    return { liveList, movieList, seriesData };
+  }, []);
+
   // Initial load from IndexedDB
   useEffect(() => {
     let cancelled = false;
@@ -74,12 +96,22 @@ export default function App() {
         const lastSrc = loadLastSourceId();
         const chosen = savedSources.find((s) => s.id === lastSrc) || savedSources[0];
         setActiveSourceId(chosen.id);
-        const list = await getChannelsForSource(chosen.id);
+        const { liveList, movieList, seriesData } = await loadSourceData(chosen.id);
         if (cancelled) return;
-        setChannels(list);
+        setChannels(liveList);
+        setMovies(movieList);
+        setSeriesList(seriesData);
+
         const lastCh = loadLastChannelId();
-        if (lastCh && list.some((c) => c.id === lastCh)) {
-          setActiveChannelId(lastCh);
+        if (lastCh) {
+          const foundLive = liveList.find((c) => c.id === lastCh);
+          const foundMovie = !foundLive ? movieList.find((m) => m.id === lastCh) : undefined;
+          if (foundLive) {
+            setActiveItem(foundLive);
+          } else if (foundMovie) {
+            setActiveItem(foundMovie);
+            setActiveVodQueue(movieList);
+          }
         }
       }
       setLoadingChannels(false);
@@ -87,7 +119,12 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadSourceData]);
+
+  const activeSource = useMemo(
+    () => sources.find((s) => s.id === activeSourceId) || null,
+    [sources, activeSourceId]
+  );
 
   const handleUpdateSettings = useCallback((patch: Partial<PlayerSettings>) => {
     setSettings((prev) => {
@@ -97,21 +134,32 @@ export default function App() {
     });
   }, []);
 
-  const handleSelectSource = useCallback(async (sourceId: string) => {
-    setLoadingChannels(true);
-    setActiveSourceId(sourceId);
-    saveLastSourceId(sourceId);
-    setSelectedCategory('All Groups');
-    setSearchQuery('');
-    const list = await getChannelsForSource(sourceId);
-    setChannels(list);
-    setLoadingChannels(false);
-    setView('live');
-  }, []);
+  const handleSelectSource = useCallback(
+    async (sourceId: string) => {
+      setLoadingChannels(true);
+      setActiveSourceId(sourceId);
+      saveLastSourceId(sourceId);
+      setSelectedCategory('All Groups');
+      setSearchQuery('');
+      const { liveList, movieList, seriesData } = await loadSourceData(sourceId);
+      setChannels(liveList);
+      setMovies(movieList);
+      setSeriesList(seriesData);
+      setLoadingChannels(false);
+      setView(liveList.length > 0 ? 'live' : movieList.length > 0 ? 'movies' : 'series');
+    },
+    [loadSourceData]
+  );
 
   const handleAddOrUpdateSource = useCallback(
-    async (source: PlaylistSource, newChannels: Channel[], selectAfter = true) => {
-      await saveSourceWithChannels(source, newChannels);
+    async (
+      source: PlaylistSource,
+      newChannels: Channel[],
+      newMovies: Channel[],
+      newSeries: SeriesItem[],
+      selectAfter = true
+    ) => {
+      await saveSourceLibrary(source, newChannels, newMovies, newSeries);
       setSources((prev) => {
         const rest = prev.filter((s) => s.id !== source.id);
         return [source, ...rest].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -120,16 +168,32 @@ export default function App() {
         setActiveSourceId(source.id);
         saveLastSourceId(source.id);
         setChannels(newChannels);
+        setMovies(newMovies);
+        setSeriesList(newSeries);
         setSelectedCategory('All Groups');
         setSearchQuery('');
         setScope('all');
-        setActiveChannelId(newChannels[0]?.id || null);
-        if (newChannels[0]?.id) {
+        if (newChannels.length > 0) {
+          setActiveItem(newChannels[0]);
+          setActiveVodQueue([]);
+          setReturnView('live');
           saveLastChannelId(newChannels[0].id);
+          setView('live');
+        } else if (newMovies.length > 0) {
+          setActiveItem(null);
+          setActiveVodQueue([]);
+          setView('movies');
+        } else {
+          setActiveItem(null);
+          setActiveVodQueue([]);
+          setView('series');
         }
-        setView('live');
       }
-      showToast(`Loaded ${newChannels.length.toLocaleString()} channels from ${source.name}`);
+      const parts: string[] = [];
+      if (newChannels.length > 0) parts.push(`${newChannels.length.toLocaleString()} live`);
+      if (newMovies.length > 0) parts.push(`${newMovies.length.toLocaleString()} movies`);
+      if (newSeries.length > 0) parts.push(`${newSeries.length.toLocaleString()} series`);
+      showToast(`Loaded ${parts.join(' · ')} from ${source.name}`);
     },
     [showToast]
   );
@@ -142,21 +206,31 @@ export default function App() {
             ? applyCorsProxy(source.url, settings.corsProxyUrl.trim())
             : source.url;
         const res = await fetch(target);
-        if (!res.ok) {
-          throw new Error(`Refresh failed (HTTP ${res.status}).`);
-        }
+        if (!res.ok) throw new Error(`Refresh failed (HTTP ${res.status}).`);
         const text = await res.text();
         const parsed = parseM3uPlaylist(text, source.id);
-        if (parsed.channels.length === 0) {
+        if (
+          parsed.channels.length === 0 &&
+          parsed.movies.length === 0 &&
+          parsed.series.length === 0
+        ) {
           throw new Error('Refreshed playlist contained no valid streams.');
         }
         const updated: PlaylistSource = {
           ...source,
           channelCount: parsed.channels.length,
+          movieCount: parsed.movies.length,
+          seriesCount: parsed.series.length,
           groupCount: parsed.groups.length,
           updatedAt: Date.now(),
         };
-        await handleAddOrUpdateSource(updated, parsed.channels, source.id === activeSourceId);
+        await handleAddOrUpdateSource(
+          updated,
+          parsed.channels,
+          parsed.movies,
+          parsed.series,
+          source.id === activeSourceId
+        );
       } else if (source.type === 'xtream' && source.xtream) {
         const result = await fetchXtreamPlaylist({
           serverUrl: source.xtream.serverUrl,
@@ -170,11 +244,19 @@ export default function App() {
         const updated: PlaylistSource = {
           ...source,
           channelCount: result.channels.length,
+          movieCount: result.movies.length,
+          seriesCount: result.series.length,
           groupCount: groupSet.size,
           updatedAt: Date.now(),
           xtream: { ...source.xtream, account: result.account },
         };
-        await handleAddOrUpdateSource(updated, result.channels, source.id === activeSourceId);
+        await handleAddOrUpdateSource(
+          updated,
+          result.channels,
+          result.movies,
+          result.series,
+          source.id === activeSourceId
+        );
       }
     },
     [activeSourceId, handleAddOrUpdateSource, settings.corsProxyUrl]
@@ -192,7 +274,10 @@ export default function App() {
           setActiveSourceId(null);
           saveLastSourceId(null);
           setChannels([]);
-          setActiveChannelId(null);
+          setMovies([]);
+          setSeriesList([]);
+          setActiveItem(null);
+          setActiveVodQueue([]);
           saveLastChannelId(null);
         }
       }
@@ -203,32 +288,36 @@ export default function App() {
 
   const handleLoadTestStreams = useCallback(async () => {
     const id = 'public_hls_benchmark';
-    const testChannels = buildPublicTestStreams(id);
+    const { channels: testLive, movies: testMovies } = buildPublicTestStreams(id);
     const source: PlaylistSource = {
       id,
       name: 'Public HLS Test Streams',
       type: 'test-streams',
-      channelCount: testChannels.length,
-      groupCount: 2,
+      channelCount: testLive.length,
+      movieCount: testMovies.length,
+      seriesCount: 0,
+      groupCount: 1,
       updatedAt: Date.now(),
     };
-    await handleAddOrUpdateSource(source, testChannels, true);
+    await handleAddOrUpdateSource(source, testLive, testMovies, [], true);
   }, [handleAddOrUpdateSource]);
 
   const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
 
-  const handleToggleFavorite = useCallback((channelId: string) => {
+  const handleToggleFavorite = useCallback((itemId: string) => {
     setFavorites((prev) => {
-      const next = prev.includes(channelId)
-        ? prev.filter((id) => id !== channelId)
-        : [channelId, ...prev];
+      const next = prev.includes(itemId)
+        ? prev.filter((id) => id !== itemId)
+        : [itemId, ...prev];
       saveFavorites(next);
       return next;
     });
   }, []);
 
-  const handleSelectChannel = useCallback((channel: Channel) => {
-    setActiveChannelId(channel.id);
+  const handleSelectLiveChannel = useCallback((channel: Channel) => {
+    setActiveItem(channel);
+    setActiveVodQueue([]);
+    setReturnView('live');
     saveLastChannelId(channel.id);
     setRecents((prev) => {
       const next = [channel.id, ...prev.filter((id) => id !== channel.id)].slice(0, 40);
@@ -237,11 +326,18 @@ export default function App() {
     });
   }, []);
 
+  const handlePlayVod = useCallback((item: Channel, pool: Channel[], fromView: AppView) => {
+    setActiveItem(item);
+    setActiveVodQueue(pool);
+    setReturnView(fromView);
+    setSidebarOpen(false);
+    saveLastChannelId(item.id);
+    setView('live');
+  }, []);
+
   const categories = useMemo(() => {
     const set = new Set<string>();
-    for (let i = 0; i < channels.length; i++) {
-      set.add(channels[i].group);
-    }
+    for (let i = 0; i < channels.length; i++) set.add(channels[i].group);
     return ['All Groups', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
   }, [channels]);
 
@@ -268,23 +364,26 @@ export default function App() {
     );
   }, [channels, scope, selectedCategory, searchQuery, favoriteSet, recents]);
 
-  const activeChannel = useMemo(
-    () => channels.find((c) => c.id === activeChannelId) || null,
-    [channels, activeChannelId]
-  );
-
-  const stepChannel = useCallback(
+  const stepItem = useCallback(
     (delta: 1 | -1) => {
-      const pool = filteredChannels.length > 0 ? filteredChannels : channels;
+      const isVodPlaying = activeItem?.kind === 'movie' || activeItem?.kind === 'series';
+      const pool = isVodPlaying && activeVodQueue.length > 0
+        ? activeVodQueue
+        : filteredChannels.length > 0
+          ? filteredChannels
+          : channels;
       if (pool.length === 0) return;
-      const idx = pool.findIndex((c) => c.id === activeChannelId);
-      const nextIdx =
-        idx === -1
-          ? 0
-          : (idx + delta + pool.length) % pool.length;
-      handleSelectChannel(pool[nextIdx]);
+      const idx = pool.findIndex((c) => c.id === activeItem?.id);
+      const nextIdx = idx === -1 ? 0 : (idx + delta + pool.length) % pool.length;
+      const nextItem = pool[nextIdx];
+      if (isVodPlaying) {
+        setActiveItem(nextItem);
+        saveLastChannelId(nextItem.id);
+      } else {
+        handleSelectLiveChannel(nextItem);
+      }
     },
-    [filteredChannels, channels, activeChannelId, handleSelectChannel]
+    [activeItem, activeVodQueue, filteredChannels, channels, handleSelectLiveChannel]
   );
 
   // Global keyboard shortcuts (disabled while typing inside form inputs)
@@ -295,10 +394,10 @@ export default function App() {
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        stepChannel(1);
+        stepItem(1);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        stepChannel(-1);
+        stepItem(-1);
       } else if (e.key === 'm' || e.key === 'M') {
         handleUpdateSettings({ muted: !settings.muted });
       } else if (e.key === 'f' || e.key === 'F') {
@@ -318,19 +417,23 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stepChannel, handleUpdateSettings, settings.muted, theaterMode]);
+  }, [stepItem, handleUpdateSettings, settings.muted, theaterMode]);
 
   const navItems: Array<{ id: AppView; label: string }> = [
     { id: 'live', label: 'Live' },
+    { id: 'movies', label: 'Movies' },
+    { id: 'series', label: 'Series' },
     { id: 'sources', label: 'Sources' },
     { id: 'tuning', label: 'Tuning' },
   ];
+
+  const isVodActive = activeItem?.kind === 'movie' || activeItem?.kind === 'series';
 
   return (
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-[#090a0c] text-[#f4f5f7]">
       {/* 3-Zone Top Bar Contract (hidden in Theater Mode) */}
       {!theaterMode && (
-        <header className="h-14 shrink-0 px-4 sm:px-6 bg-[#0d0f13] border-b border-[#20242d] flex items-center justify-between gap-6">
+        <header className="h-14 shrink-0 px-3 sm:px-6 bg-[#0d0f13] border-b border-[#20242d] flex items-center justify-between gap-4 sm:gap-6">
           {/* Zone 1: Single-line display wordmark */}
           <button
             type="button"
@@ -341,14 +444,22 @@ export default function App() {
           </button>
 
           {/* Zone 2: Clean single-line text nav tabs */}
-          <nav className="flex items-center gap-5 sm:gap-7 h-full" aria-label="Primary">
+          <nav
+            className="flex items-center gap-4 sm:gap-6 h-full overflow-x-auto no-scrollbar"
+            aria-label="Primary"
+          >
             {navItems.map((item) => {
               const active = view === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setView(item.id)}
+                  onClick={() => {
+                    if (item.id === 'live' && !isVodActive) {
+                      setSidebarOpen(true);
+                    }
+                    setView(item.id);
+                  }}
                   className={`h-full relative px-1 text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100 ${
                     active ? 'text-white' : 'text-[#9ca3af] hover:text-white'
                   }`}
@@ -367,7 +478,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setView('sources')}
-              className="h-9 px-3.5 sm:px-4 rounded-lg bg-[#e31937] hover:bg-[#c8142f] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100"
+              className="h-9 px-3 sm:px-4 rounded-lg bg-[#e31937] hover:bg-[#c8142f] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100"
             >
               <Plus className="h-4 w-4" />
               <span className="hidden sm:inline">Add Playlist</span>
@@ -382,16 +493,16 @@ export default function App() {
         {view === 'live' && (
           <>
             <VideoStage
-              channel={activeChannel}
+              channel={activeItem}
               hasAnySources={sources.length > 0}
               settings={settings}
-              isFavorite={activeChannel ? favoriteSet.has(activeChannel.id) : false}
+              isFavorite={activeItem ? favoriteSet.has(activeItem.id) : false}
               sidebarOpen={sidebarOpen && !theaterMode}
               theaterMode={theaterMode}
-              onPrevChannel={() => stepChannel(-1)}
-              onNextChannel={() => stepChannel(1)}
+              onPrevChannel={() => stepItem(-1)}
+              onNextChannel={() => stepItem(1)}
               onToggleFavorite={() => {
-                if (activeChannel) handleToggleFavorite(activeChannel.id);
+                if (activeItem) handleToggleFavorite(activeItem.id);
               }}
               onToggleSidebar={() => {
                 if (theaterMode) {
@@ -402,6 +513,20 @@ export default function App() {
                 }
               }}
               onToggleTheater={() => setTheaterMode((v) => !v)}
+              onBackToMain={() => {
+                if (theaterMode) {
+                  setTheaterMode(false);
+                  setSidebarOpen(!isVodActive);
+                } else if (isVodActive) {
+                  setActiveItem(null);
+                  saveLastChannelId(null);
+                  setSidebarOpen(true);
+                  setView(returnView === 'movies' || returnView === 'series' ? returnView : 'live');
+                } else {
+                  setActiveItem(null);
+                  saveLastChannelId(null);
+                }
+              }}
               onOpenSources={() => setView('sources')}
               onLoadTestStreams={() => void handleLoadTestStreams()}
               onUpdateSettings={handleUpdateSettings}
@@ -416,7 +541,7 @@ export default function App() {
                 selectedCategory={selectedCategory}
                 scope={scope}
                 searchQuery={searchQuery}
-                activeChannelId={activeChannelId}
+                activeChannelId={activeItem?.id || null}
                 favoriteSet={favoriteSet}
                 disableLogos={settings.disableLogos}
                 loadingChannels={loadingChannels}
@@ -424,12 +549,35 @@ export default function App() {
                 onChangeScope={setScope}
                 onSelectCategory={setSelectedCategory}
                 onSearchChange={setSearchQuery}
-                onSelectChannel={handleSelectChannel}
+                onSelectChannel={handleSelectLiveChannel}
                 onToggleFavorite={handleToggleFavorite}
                 onOpenSources={() => setView('sources')}
               />
             )}
           </>
+        )}
+
+        {view === 'movies' && (
+          <MoviesCatalogView
+            movies={movies}
+            activeSource={activeSource}
+            favoriteSet={favoriteSet}
+            disableLogos={settings.disableLogos}
+            onPlayMovie={(movie, pool) => handlePlayVod(movie, pool, 'movies')}
+            onToggleFavorite={handleToggleFavorite}
+            onOpenSources={() => setView('sources')}
+          />
+        )}
+
+        {view === 'series' && (
+          <SeriesCatalogView
+            seriesList={seriesList}
+            activeSource={activeSource}
+            corsProxyUrl={settings.corsProxyUrl}
+            disableLogos={settings.disableLogos}
+            onPlayEpisode={(ep, pool) => handlePlayVod(ep, pool, 'series')}
+            onOpenSources={() => setView('sources')}
+          />
         )}
 
         {view === 'sources' && (

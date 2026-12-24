@@ -1,10 +1,9 @@
-import { Channel } from '../types/iptv';
+import { Channel, SeriesItem } from '../types/iptv';
 
 function extractAttr(line: string, attr: string): string {
   const key = `${attr}="`;
   const idx = line.indexOf(key);
   if (idx === -1) {
-    // Fallback for single-quoted attributes
     const singleKey = `${attr}='`;
     const sIdx = line.indexOf(singleKey);
     if (sIdx === -1) return '';
@@ -26,15 +25,58 @@ function hashQuick(input: string, index: number): string {
   return `${(h >>> 0).toString(36)}_${index}`;
 }
 
+function getContainerExt(url: string): string | undefined {
+  const match = url.match(/\.([a-z0-9]{2,4})(\?|$)/i);
+  return match ? match[1].toLowerCase() : undefined;
+}
+
+function classifyM3uEntry(name: string, group: string, url: string): {
+  kind: 'live' | 'movie' | 'series';
+  season?: number;
+  episodeNum?: number;
+  seriesName?: string;
+} {
+  const lowerUrl = url.toLowerCase();
+  const lowerGroup = group.toLowerCase();
+
+  // Check explicit series URL path or S01E02 title pattern
+  const seMatch = name.match(/^(.*?)\s*[\[\(\-–—]?\s*S(\d{1,2})\s*E(\d{1,3})\b/i);
+  if (lowerUrl.includes('/series/') || seMatch) {
+    return {
+      kind: 'series',
+      season: seMatch ? parseInt(seMatch[2], 10) : 1,
+      episodeNum: seMatch ? parseInt(seMatch[3], 10) : undefined,
+      seriesName: seMatch && seMatch[1].trim().length > 1 ? seMatch[1].replace(/[-–—:]\s*$/, '').trim() : undefined,
+    };
+  }
+
+  // Check explicit movie URL path or VOD container extensions
+  const isVodExt = /\.(mp4|mkv|avi|mov|wmv|m4v)(\?|$)/i.test(lowerUrl);
+  const isMovieUrl = lowerUrl.includes('/movie/') || lowerUrl.includes('/vod/');
+  const isMovieGroup = /\b(vod|movies?|films?|cinema)\b/i.test(lowerGroup);
+  const isSeriesGroup = /\b(series|tv\s*shows?|shows|seasons?|episodes?)\b/i.test(lowerGroup);
+
+  if (isSeriesGroup && isVodExt) {
+    return { kind: 'series', season: 1 };
+  }
+  if (isMovieUrl || (isVodExt && !isSeriesGroup) || (isMovieGroup && !lowerUrl.includes('/live/'))) {
+    return { kind: 'movie' };
+  }
+
+  return { kind: 'live' };
+}
+
 export interface ParsedPlaylistResult {
   channels: Channel[];
+  movies: Channel[];
+  series: SeriesItem[];
   groups: string[];
   skipped: number;
 }
 
 /**
- * High-speed non-regex-heavy M3U/M3U8 parser designed for large IPTV playlists
- * on low-power CPUs like the Tesla Intel Atom MCU2.
+ * High-speed M3U/M3U8 parser that automatically splits Live TV, Movies (VOD),
+ * and TV Series entries without blocking the Tesla Intel Atom main thread.
  */
 export function parseM3uPlaylist(
   rawText: string,
@@ -42,6 +84,8 @@ export function parseM3uPlaylist(
   onProgress?: (count: number) => void
 ): ParsedPlaylistResult {
   const channels: Channel[] = [];
+  const movies: Channel[] = [];
+  const seriesMap = new Map<string, SeriesItem>();
   const groupSet = new Set<string>();
   let skipped = 0;
 
@@ -70,7 +114,7 @@ export function parseM3uPlaylist(
 
     lineCount++;
     if (onProgress && lineCount % 4000 === 0) {
-      onProgress(channels.length);
+      onProgress(channels.length + movies.length);
     }
 
     if (trimmed.charCodeAt(0) === 35 /* '#' */) {
@@ -82,7 +126,6 @@ export function parseM3uPlaylist(
         const chnoRaw = extractAttr(trimmed, 'tvg-chno');
         currentNum = chnoRaw ? parseInt(chnoRaw, 10) || 0 : 0;
 
-        // Extract display name after the last comma outside quotes
         let inQuotes = false;
         let lastComma = -1;
         for (let i = 0; i < trimmed.length; i++) {
@@ -91,7 +134,7 @@ export function parseM3uPlaylist(
           else if (ch === 44 && !inQuotes) lastComma = i;
         }
         const commaName = lastComma !== -1 ? trimmed.slice(lastComma + 1).trim() : '';
-        currentName = commaName || extractAttr(trimmed, 'tvg-name') || 'Untitled Channel';
+        currentName = commaName || extractAttr(trimmed, 'tvg-name') || 'Untitled';
       } else if (trimmed.startsWith('#EXTGRP:')) {
         const grp = trimmed.slice(8).trim();
         if (grp) currentGroup = grp;
@@ -99,33 +142,86 @@ export function parseM3uPlaylist(
       continue;
     }
 
-    // Stream URL line
     if (/^https?:\/\//i.test(trimmed)) {
       const lowerUrl = trimmed.toLowerCase();
       const isHls = lowerUrl.includes('.m3u8');
       const isTs = /\.ts(\?|$)/i.test(lowerUrl);
-      const nextIndex = channels.length + 1;
-      const name = hasExtInf && currentName ? currentName : `Channel ${nextIndex}`;
+      const totalIdx = channels.length + movies.length + 1;
+      const name = hasExtInf && currentName ? currentName : `Channel ${totalIdx}`;
       const group = (hasExtInf ? currentGroup : 'General') || 'General';
+      const logo = currentLogo && /^https?:\/\//i.test(currentLogo) ? currentLogo : undefined;
+      const ext = getContainerExt(trimmed);
+      const classified = classifyM3uEntry(name, group, trimmed);
 
-      groupSet.add(group);
-      channels.push({
-        id: `${sourceId}:${hashQuick(trimmed, nextIndex)}`,
-        sourceId,
-        num: currentNum > 0 ? currentNum : nextIndex,
-        name,
-        group,
-        logo: currentLogo && /^https?:\/\//i.test(currentLogo) ? currentLogo : undefined,
-        url: trimmed,
-        tvgId: currentTvgId || undefined,
-        isHls,
-        isTs,
-      });
+      if (classified.kind === 'movie') {
+        movies.push({
+          id: `${sourceId}:mv_${hashQuick(trimmed, movies.length + 1)}`,
+          sourceId,
+          num: movies.length + 1,
+          name,
+          group,
+          logo,
+          url: trimmed,
+          tvgId: currentTvgId || undefined,
+          isHls,
+          isTs,
+          kind: 'movie',
+          containerExt: ext,
+        });
+      } else if (classified.kind === 'series') {
+        const showName = classified.seriesName || group || name;
+        const seriesKey = `${showName.toLowerCase()}__${group.toLowerCase()}`;
+        let item = seriesMap.get(seriesKey);
+        if (!item) {
+          const sid = `${sourceId}:sr_${hashQuick(seriesKey, seriesMap.size + 1)}`;
+          item = {
+            id: sid,
+            sourceId,
+            seriesId: sid,
+            name: showName,
+            group,
+            cover: logo,
+            episodes: [],
+          };
+          seriesMap.set(seriesKey, item);
+        }
+        item.episodes!.push({
+          id: `${sourceId}:ep_${hashQuick(trimmed, item.episodes!.length + 1)}`,
+          sourceId,
+          num: classified.episodeNum || item.episodes!.length + 1,
+          name,
+          group,
+          logo: logo || item.cover,
+          url: trimmed,
+          isHls,
+          isTs,
+          kind: 'series',
+          containerExt: ext,
+          seriesId: item.seriesId,
+          season: classified.season || 1,
+          episodeNum: classified.episodeNum || item.episodes!.length + 1,
+        });
+      } else {
+        groupSet.add(group);
+        channels.push({
+          id: `${sourceId}:${hashQuick(trimmed, channels.length + 1)}`,
+          sourceId,
+          num: currentNum > 0 ? currentNum : channels.length + 1,
+          name,
+          group,
+          logo,
+          url: trimmed,
+          tvgId: currentTvgId || undefined,
+          isHls,
+          isTs,
+          kind: 'live',
+          containerExt: ext,
+        });
+      }
     } else {
       skipped++;
     }
 
-    // Reset metadata for next entry
     hasExtInf = false;
     currentName = '';
     currentGroup = 'General';
@@ -136,6 +232,8 @@ export function parseM3uPlaylist(
 
   return {
     channels,
+    movies,
+    series: Array.from(seriesMap.values()),
     groups: Array.from(groupSet).sort((a, b) => a.localeCompare(b)),
     skipped,
   };
@@ -145,8 +243,11 @@ export function parseM3uPlaylist(
  * Reliable, CORS-enabled public HLS test streams strictly loaded on explicit
  * user request to benchmark Tesla browser video playback before uploading a playlist.
  */
-export function buildPublicTestStreams(sourceId: string): Channel[] {
-  const entries: Array<{ name: string; group: string; url: string }> = [
+export function buildPublicTestStreams(sourceId: string): {
+  channels: Channel[];
+  movies: Channel[];
+} {
+  const liveEntries: Array<{ name: string; group: string; url: string }> = [
     {
       name: 'Mux Adaptive Test (Big Buck Bunny)',
       group: 'Benchmark Streams',
@@ -162,21 +263,46 @@ export function buildPublicTestStreams(sourceId: string): Channel[] {
       group: 'Benchmark Streams',
       url: 'https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8',
     },
+  ];
+
+  const vodEntries: Array<{ name: string; group: string; url: string; year: string }> = [
     {
-      name: 'Unified Streaming Tears of Steel',
-      group: 'Cinema Test',
+      name: 'Tears of Steel (Open Movie)',
+      group: 'Sci-Fi Benchmark',
+      year: '2012',
       url: 'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8',
+    },
+    {
+      name: 'Sintel (Blender Open Movie)',
+      group: 'Animation Benchmark',
+      year: '2010',
+      url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
     },
   ];
 
-  return entries.map((entry, idx) => ({
-    id: `${sourceId}:test_${idx + 1}`,
-    sourceId,
-    num: idx + 1,
-    name: entry.name,
-    group: entry.group,
-    url: entry.url,
-    isHls: true,
-    isTs: false,
-  }));
+  return {
+    channels: liveEntries.map((entry, idx) => ({
+      id: `${sourceId}:test_${idx + 1}`,
+      sourceId,
+      num: idx + 1,
+      name: entry.name,
+      group: entry.group,
+      url: entry.url,
+      isHls: true,
+      isTs: false,
+      kind: 'live',
+    })),
+    movies: vodEntries.map((entry, idx) => ({
+      id: `${sourceId}:vod_test_${idx + 1}`,
+      sourceId,
+      num: idx + 1,
+      name: entry.name,
+      group: entry.group,
+      year: entry.year,
+      url: entry.url,
+      isHls: true,
+      isTs: false,
+      kind: 'movie',
+    })),
+  };
 }

@@ -10,7 +10,7 @@ import {
   AlertCircle,
   FileText,
 } from 'lucide-react';
-import { PlaylistSource, Channel, PlayerSettings } from '../types/iptv';
+import { PlaylistSource, Channel, PlayerSettings, SeriesItem } from '../types/iptv';
 import { parseM3uPlaylist } from '../lib/m3uParser';
 import { fetchXtreamPlaylist } from '../lib/xtreamClient';
 import { applyCorsProxy, sanitizeHttpUrl } from '../lib/settings';
@@ -21,7 +21,13 @@ interface SourcesViewProps {
   sources: PlaylistSource[];
   activeSourceId: string | null;
   settings: PlayerSettings;
-  onAddOrUpdateSource: (source: PlaylistSource, channels: Channel[], selectAfter?: boolean) => Promise<void>;
+  onAddOrUpdateSource: (
+    source: PlaylistSource,
+    channels: Channel[],
+    movies: Channel[],
+    series: SeriesItem[],
+    selectAfter?: boolean
+  ) => Promise<void>;
   onSelectSource: (sourceId: string) => void;
   onRefreshSource: (source: PlaylistSource) => Promise<void>;
   onDeleteSource: (sourceId: string) => Promise<void>;
@@ -81,16 +87,22 @@ export function SourcesView({
     // Yield one frame so status updates cleanly on Intel Atom
     await new Promise((r) => window.setTimeout(r, 16));
     const parsed = parseM3uPlaylist(text, sourceMeta.id);
-    if (parsed.channels.length === 0) {
+    if (
+      parsed.channels.length === 0 &&
+      parsed.movies.length === 0 &&
+      parsed.series.length === 0
+    ) {
       throw new Error('No playable HTTP/HTTPS stream URLs were found in this playlist.');
     }
     const source: PlaylistSource = {
       ...sourceMeta,
       channelCount: parsed.channels.length,
+      movieCount: parsed.movies.length,
+      seriesCount: parsed.series.length,
       groupCount: parsed.groups.length,
       updatedAt: Date.now(),
     };
-    await onAddOrUpdateSource(source, parsed.channels, true);
+    await onAddOrUpdateSource(source, parsed.channels, parsed.movies, parsed.series, true);
   };
 
   const handleFileObject = async (file: File) => {
@@ -214,6 +226,8 @@ export function SourcesView({
         name: xtName.trim() || new URL(result.serverUrl).hostname,
         type: 'xtream',
         channelCount: result.channels.length,
+        movieCount: result.movies.length,
+        seriesCount: result.series.length,
         groupCount: groupSet.size,
         updatedAt: Date.now(),
         useCorsProxy: xtUseProxy,
@@ -226,7 +240,7 @@ export function SourcesView({
         },
       };
 
-      await onAddOrUpdateSource(source, result.channels, true);
+      await onAddOrUpdateSource(source, result.channels, result.movies, result.series, true);
       setXtName('');
       setXtServer('');
       setXtUser('');
@@ -631,9 +645,19 @@ export function SourcesView({
                             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#9ca3af] font-mono tabular-nums">
                               <span className="font-sans">{sourceTypeLabel(src)}</span>
                               <span aria-hidden="true">·</span>
-                              <span>{src.channelCount.toLocaleString()} ch</span>
-                              <span aria-hidden="true">·</span>
-                              <span>{src.groupCount} groups</span>
+                              <span>{src.channelCount.toLocaleString()} live</span>
+                              {(src.movieCount || 0) > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{(src.movieCount || 0).toLocaleString()} movies</span>
+                                </>
+                              )}
+                              {(src.seriesCount || 0) > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{(src.seriesCount || 0).toLocaleString()} series</span>
+                                </>
+                              )}
                             </div>
                             {src.xtream?.account && (
                               <div className="mt-1 text-xs text-[#7f8796] flex flex-wrap items-center gap-x-2">

@@ -174,6 +174,41 @@ export function saveLastChannelId(id: string | null): void {
   }
 }
 
+const PROGRESS_KEY = 'cabintv_progress_v1';
+
+export function loadResumePosition(itemId: string): number {
+  try {
+    const raw = localStorage.getItem(PROGRESS_KEY);
+    if (!raw) return 0;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const val = map[itemId];
+    return typeof val === 'number' && Number.isFinite(val) && val > 10 ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveResumePosition(itemId: string, currentTime: number, duration: number): void {
+  if (!Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0) return;
+  try {
+    const raw = localStorage.getItem(PROGRESS_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    if (currentTime > 10 && currentTime < duration * 0.95) {
+      map[itemId] = Math.floor(currentTime);
+    } else if (currentTime >= duration * 0.95) {
+      delete map[itemId];
+    }
+    // Keep last 200 items max to avoid localStorage bloat
+    const keys = Object.keys(map);
+    if (keys.length > 200) {
+      for (const k of keys.slice(0, keys.length - 200)) delete map[k];
+    }
+    localStorage.setItem(PROGRESS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore
+  }
+}
+
 export function sanitizeHttpUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
