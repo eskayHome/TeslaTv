@@ -1,4 +1,5 @@
-import { RotateCcw } from 'lucide-react';
+import { useState } from 'react';
+import { RotateCcw, Copy, Check } from 'lucide-react';
 import {
   BufferProfile,
   DecoderMode,
@@ -6,6 +7,57 @@ import {
   ResolutionCap,
 } from '../types/iptv';
 import { BUFFER_PROFILES, DEFAULT_SETTINGS } from '../lib/settings';
+
+const WORKER_SNIPPET = `export default {
+  async fetch(request) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+          "Access-Control-Allow-Headers": "Range, Content-Type",
+        },
+      });
+    }
+    const reqUrl = new URL(request.url);
+    const target = reqUrl.searchParams.get("url");
+    if (!target || !/^https?:\\/\\//i.test(target)) {
+      return new Response("Missing valid url parameter", { status: 400 });
+    }
+    const headers = new Headers();
+    const range = request.headers.get("Range");
+    if (range) headers.set("Range", range);
+    const upstream = await fetch(target, { headers, redirect: "follow" });
+    const contentType = upstream.headers.get("Content-Type") || "";
+    const outHeaders = new Headers();
+    outHeaders.set("Access-Control-Allow-Origin", "*");
+    outHeaders.set("Access-Control-Expose-Headers", "Content-Length, Content-Range");
+    if (contentType) outHeaders.set("Content-Type", contentType);
+    const rangeResp = upstream.headers.get("Content-Range");
+    if (rangeResp) outHeaders.set("Content-Range", rangeResp);
+    const len = upstream.headers.get("Content-Length");
+    if (len) outHeaders.set("Content-Length", len);
+
+    const isM3u8 = target.toLowerCase().includes(".m3u8") || contentType.includes("mpegurl");
+    if (isM3u8) {
+      const base = upstream.url || target;
+      const origin = reqUrl.origin + "/?url=";
+      const text = await upstream.text();
+      const rewritten = text
+        .split(/\\r?\\n/)
+        .map((line) => {
+          const t = line.trim();
+          if (!t || t.startsWith("#")) return line;
+          const abs = new URL(t, base).href;
+          return origin + encodeURIComponent(abs);
+        })
+        .join("\\n");
+      outHeaders.delete("Content-Length");
+      return new Response(rewritten, { status: upstream.status, headers: outHeaders });
+    }
+    return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+  },
+};`;
 
 interface TuningViewProps {
   settings: PlayerSettings;
@@ -51,6 +103,15 @@ function ToggleRow({
 }
 
 export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
+  const [copiedWorker, setCopiedWorker] = useState(false);
+
+  const handleCopyWorker = () => {
+    navigator.clipboard?.writeText(WORKER_SNIPPET).then(() => {
+      setCopiedWorker(true);
+      window.setTimeout(() => setCopiedWorker(false), 2000);
+    }).catch(() => {});
+  };
+
   const profiles: BufferProfile[] = ['intel-smooth', 'fast-zap', 'stability-max'];
   const caps: Array<{ id: ResolutionCap; label: string; hint: string }> = [
     { id: 'auto', label: 'Auto', hint: 'Match screen' },
@@ -227,9 +288,33 @@ export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
             type="url"
             value={settings.corsProxyUrl}
             onChange={(e) => onUpdateSettings({ corsProxyUrl: e.target.value })}
-            placeholder="https://your-worker.example.workers.dev/?url="
+            placeholder="https://your-worker.yourname.workers.dev/?url="
             className="mt-3 w-full h-11 px-3.5 rounded-lg bg-[#0b0d11] border border-[#252a34] text-sm font-mono text-white placeholder:text-[#6b7280]"
           />
+
+          <details className="mt-3 group">
+            <summary className="text-xs font-medium text-[#c7ccd4] hover:text-white cursor-pointer select-none py-1">
+              Need a free proxy? Copy Cloudflare Worker setup
+            </summary>
+            <div className="mt-2 pt-3 border-t border-[#1c2028] space-y-3">
+              <p className="text-xs text-[#9ca3af] leading-relaxed">
+                1. Open Cloudflare Workers (free tier) and create a Worker. 2. Paste the code below and deploy. 3. Paste your Worker URL above (for example <span className="font-mono text-[#d1d5db]">https://my-proxy.workers.dev/?url=</span>). It proxies both Xtream API calls and HLS <span className="font-mono text-[#d1d5db]">.m3u8</span> streams with CORS headers.
+              </p>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleCopyWorker}
+                  className="h-9 px-3 rounded-md bg-[#181b21] hover:bg-[#232730] border border-[#2a2f3a] text-xs font-medium text-[#f4f5f7] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedWorker ? <Check className="h-3.5 w-3.5 text-[#10b981]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedWorker ? 'Copied' : 'Copy Worker Code'}
+                </button>
+              </div>
+              <pre className="p-3 rounded-lg bg-[#0b0d11] border border-[#20242d] text-[11px] font-mono text-[#cbd5e1] overflow-x-auto max-h-60">
+                {WORKER_SNIPPET}
+              </pre>
+            </div>
+          </details>
         </section>
 
         {/* Keyboard Controls */}

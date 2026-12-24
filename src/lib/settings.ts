@@ -240,14 +240,17 @@ export function applyCorsProxy(url: string, proxyPrefix: string): string {
   const cleanPrefix = proxyPrefix.trim();
   if (!cleanPrefix) return url;
   if (url.startsWith(cleanPrefix)) return url;
-  const separator = cleanPrefix.endsWith('=') || cleanPrefix.endsWith('/') || cleanPrefix.endsWith('?') ? '' : '';
   if (cleanPrefix.includes('{url}')) {
     return cleanPrefix.replace('{url}', encodeURIComponent(url));
   }
-  if (cleanPrefix.endsWith('?url=') || cleanPrefix.endsWith('&url=')) {
+  if (cleanPrefix.includes('?url=') || cleanPrefix.includes('&url=')) {
     return `${cleanPrefix}${encodeURIComponent(url)}`;
   }
-  return `${cleanPrefix}${separator}${url}`;
+  if (cleanPrefix.endsWith('=')) {
+    return `${cleanPrefix}${encodeURIComponent(url)}`;
+  }
+  const base = cleanPrefix.endsWith('/') ? cleanPrefix : `${cleanPrefix}/`;
+  return `${base}?url=${encodeURIComponent(url)}`;
 }
 
 export function isMixedContentUrl(url: string): boolean {
