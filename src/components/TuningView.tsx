@@ -241,8 +241,8 @@ export function TuningView({ settings, onUpdateSettings }: TuningViewProps) {
             onChange={(v) => onUpdateSettings({ useWebWorker: v })}
           />
           <ToggleRow
-            title="Auto-Convert .ts to .m3u8"
-            description="Rewrites Xtream MPEG-TS links to HLS so Chromium can play them natively."
+            title="Try Converting .ts to .m3u8"
+            description="Leave off to play raw MPEG-TS live streams directly with built-in mpegts.js. Turn on only if your provider supports HLS rewrite."
             checked={settings.convertTsToM3u8}
             onChange={(v) => onUpdateSettings({ convertTsToM3u8: v })}
           />

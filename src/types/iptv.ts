@@ -99,7 +99,7 @@ export interface PlaybackStats {
   bufferSeconds: number;
   bandwidthMbps: number;
   droppedFrames: number;
-  engine: 'hls.js' | 'native' | 'none';
+  engine: 'hls.js' | 'mpegts.js' | 'native' | 'none';
   latencyMode: string;
   errorMessage: string | null;
   reconnectAttempt: number;

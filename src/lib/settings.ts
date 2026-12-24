@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   decoderMode: 'hlsjs',
   aspectMode: 'contain',
   autoReconnect: true,
-  convertTsToM3u8: true,
+  convertTsToM3u8: false,
   disableLogos: false,
   useWebWorker: true,
   corsProxyUrl: '',

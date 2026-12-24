@@ -38,6 +38,9 @@ export default defineConfig(() => {
             if (id.includes('node_modules/hls.js')) {
               return 'hls';
             }
+            if (id.includes('node_modules/mpegts.js')) {
+              return 'mpegts';
+            }
             return undefined;
           },
         },
@@ -46,7 +49,7 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'hls.js'],
+      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'hls.js', 'mpegts.js'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

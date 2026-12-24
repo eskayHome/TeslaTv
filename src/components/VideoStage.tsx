@@ -129,6 +129,7 @@ export function VideoStage({
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const mpegtsRef = useRef<{ destroy: () => void; unload?: () => void; detachMediaElement?: () => void; pause?: () => void } | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectCountRef = useRef(0);
   const stallTimerRef = useRef<number | null>(null);
@@ -160,7 +161,28 @@ export function VideoStage({
     }
   }, []);
 
+  const destroyMpegts = useCallback(() => {
+    const p = mpegtsRef.current;
+    if (p) {
+      mpegtsRef.current = null;
+      try {
+        p.pause?.();
+        p.unload?.();
+        p.detachMediaElement?.();
+        p.destroy();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+  }, []);
+
   // Resolve effective stream URL (optional .ts -> .m3u8 and optional CORS proxy)
+  const rawProxiedUrl = channel
+    ? settings.corsProxyUrl.trim()
+      ? applyCorsProxy(channel.url, settings.corsProxyUrl.trim())
+      : channel.url
+    : null;
+
   const resolvedUrl = channel
     ? (() => {
         let u = channel.url;
@@ -184,9 +206,11 @@ export function VideoStage({
 
   // Core playback lifecycle
   useEffect(() => {
+    let effectCancelled = false;
     const video = videoRef.current;
     clearTimers();
     destroyHls();
+    destroyMpegts();
     reconnectCountRef.current = 0;
     setQualityMenuOpen(false);
 
@@ -246,16 +270,98 @@ export function VideoStage({
       const p = video.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
-          // Browser blocked unmuted autoplay; pause cleanly and wait for tap
           setStats((prev) => (prev.state === 'loading' ? { ...prev, state: 'paused' } : prev));
         });
       }
     };
 
-    // Use hls.js when enabled and supported
-    const useHlsJs = settings.decoderMode === 'hlsjs' && Hls.isSupported() && (isLikelyHls || !channel.isTs);
+    let fellBackToMpegts = false;
 
-    if (useHlsJs && isLikelyHls) {
+    const startMpegtsPlayer = async (targetUrl: string) => {
+      destroyHls();
+      destroyMpegts();
+      try {
+        const mod = await import('mpegts.js');
+        if (effectCancelled) return;
+        const mpegts = mod.default || mod;
+        if (!mpegts.getFeatureList().mseLivePlayback) {
+          setStats((prev) => ({
+            ...prev,
+            state: 'error',
+            errorMessage: 'This browser does not support MSE live MPEG-TS playback. Try an HLS (.m3u8) stream.',
+          }));
+          return;
+        }
+
+        const stashBytes =
+          settings.bufferProfile === 'fast-zap'
+            ? 256 * 1024
+            : settings.bufferProfile === 'stability-max'
+              ? 1024 * 1024
+              : 512 * 1024;
+
+        const maxBackSec =
+          settings.bufferProfile === 'fast-zap'
+            ? 8
+            : settings.bufferProfile === 'stability-max'
+              ? 25
+              : 15;
+
+        const player = mpegts.createPlayer(
+          {
+            type: 'mpegts',
+            isLive: true,
+            url: targetUrl,
+            cors: true,
+          },
+          {
+            enableWorker: false,
+            enableStashBuffer: true,
+            stashInitialSize: stashBytes,
+            liveBufferLatencyChasing: settings.bufferProfile === 'fast-zap',
+            liveBufferLatencyMaxLatency: 4,
+            liveBufferLatencyMinRemain: 1.5,
+            autoCleanupSourceBuffer: true,
+            autoCleanupMaxBackwardDuration: maxBackSec,
+            autoCleanupMinBackwardDuration: Math.max(4, Math.floor(maxBackSec / 2)),
+            lazyLoad: false,
+          }
+        );
+
+        mpegtsRef.current = player;
+        setStats((prev) => ({ ...prev, engine: 'mpegts.js', state: 'loading', errorMessage: null }));
+
+        player.on(mpegts.Events.ERROR, (errorType: string, errorDetail: string) => {
+          if (effectCancelled) return;
+          destroyMpegts();
+          const baseHint = isMixedContentUrl(targetUrl)
+            ? 'Blocked insecure HTTP .ts stream on HTTPS page. Enable your HTTPS Cloudflare Worker proxy in Tuning.'
+            : `MPEG-TS stream error (${errorDetail || errorType}). Ensure your Cloudflare Worker proxy allows streaming and the channel is online.`;
+          scheduleReconnect(baseHint);
+        });
+
+        player.attachMediaElement(video);
+        player.load();
+        tryAutoPlay();
+      } catch (err) {
+        if (effectCancelled) return;
+        setStats((prev) => ({
+          ...prev,
+          state: 'error',
+          errorMessage: err instanceof Error ? err.message : 'Unable to start MPEG-TS player.',
+        }));
+      }
+    };
+
+    // Play raw MPEG-TS directly via mpegts.js when .ts URL is not rewritten to .m3u8
+    const shouldPlayDirectTs = channel.isTs && !settings.convertTsToM3u8;
+
+    // Use hls.js when enabled and supported
+    const useHlsJs = settings.decoderMode === 'hlsjs' && Hls.isSupported() && isLikelyHls;
+
+    if (shouldPlayDirectTs) {
+      void startMpegtsPlayer(rawProxiedUrl || resolvedUrl);
+    } else if (useHlsJs) {
       const hls = new Hls({
         enableWorker: settings.useWebWorker,
         lowLatencyMode: false,
@@ -334,6 +440,12 @@ export function VideoStage({
         }
 
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          // If .ts -> .m3u8 rewrite failed, auto-fallback to raw .ts via mpegts.js
+          if (channel.isTs && settings.convertTsToM3u8 && !fellBackToMpegts && rawProxiedUrl) {
+            fellBackToMpegts = true;
+            void startMpegtsPlayer(rawProxiedUrl);
+            return;
+          }
           const hint = mixedContentWarning
             ? 'Blocked insecure HTTP stream on HTTPS page. Use an HTTPS playlist or configure a CORS/HTTPS proxy in Tuning.'
             : 'Network or CORS error loading stream. Verify playlist URL, provider availability, or CORS proxy in Tuning.';
@@ -392,12 +504,10 @@ export function VideoStage({
     };
 
     const onError = () => {
-      if (hlsRef.current) return; // Handled by hls.js error listener
-      const msg = channel.isTs && !settings.convertTsToM3u8
-        ? 'Raw .ts MPEG-TS streams are unsupported natively. Enable ".ts to .m3u8" conversion in Tuning.'
-        : mixedContentWarning
-          ? 'Blocked insecure HTTP stream on HTTPS page. Use HTTPS streams or add a proxy in Tuning.'
-          : 'Stream failed to play. It may be offline, CORS-blocked, or using an unsupported codec.';
+      if (hlsRef.current || mpegtsRef.current) return; // Handled by engine listener
+      const msg = mixedContentWarning
+        ? 'Blocked insecure HTTP stream on HTTPS page. Use HTTPS streams or add a proxy in Tuning.'
+        : 'Stream failed to play. It may be offline, CORS-blocked, or using an unsupported codec.';
       setStats((prev) => ({ ...prev, state: 'error', errorMessage: msg }));
     };
 
@@ -450,6 +560,7 @@ export function VideoStage({
     }, 1000);
 
     return () => {
+      effectCancelled = true;
       window.clearInterval(statsInterval);
       clearTimers();
       video.removeEventListener('playing', onPlaying);
@@ -458,10 +569,12 @@ export function VideoStage({
       video.removeEventListener('error', onError);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       destroyHls();
+      destroyMpegts();
     };
   }, [
     channel?.id,
     resolvedUrl,
+    rawProxiedUrl,
     reloadNonce,
     settings.bufferProfile,
     settings.decoderMode,
@@ -471,6 +584,7 @@ export function VideoStage({
     settings.resolutionCap,
     clearTimers,
     destroyHls,
+    destroyMpegts,
   ]);
 
   // Live update resolution cap if changed while playing
